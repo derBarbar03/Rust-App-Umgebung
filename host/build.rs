@@ -10,7 +10,8 @@ fn main() {
             res.set_windres_path("x86_64-w64-mingw32-windres");
             res.set_ar_path("x86_64-w64-mingw32-ar");
         }
-        if let Err(e) = res.compile() {
+        // Nur für die Umgebung selbst, nicht für die Prüflinge in examples/
+        if let Err(e) = res.compile_for("app-umgebung") {
             println!("cargo:warning=Programmsymbol nicht eingebettet: {e}");
         }
     }

@@ -20,6 +20,8 @@ public static class W {
     [DllImport("user32.dll")] public static extern uint RegisterWindowMessage(string s);
     [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, UIntPtr w, IntPtr l);
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int InternalGetWindowText(IntPtr h, System.Text.StringBuilder s, int n);
+    public static string Titel(IntPtr h) { var s = new System.Text.StringBuilder(512); InternalGetWindowText(h, s, 512); return s.ToString(); }
     [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
     public static IntPtr KindVon(IntPtr eltern, uint pid) {
         IntPtr treffer = IntPtr.Zero;
@@ -123,6 +125,10 @@ try {
         if ($kinder.ContainsKey($name)) {
             $stil = [W]::GetWindowLong($kinder[$name], -16)
             Pruefe ((($stil -band 0x40000000) -ne 0) -and (($stil -band 0x00C00000) -eq 0)) "$name ist Kindfenster ohne Titelleiste"
+            # Das eingebettete Fenster muss das Hauptfenster der App sein, erkennbar am Titel
+            $erwartet = @{ "vorlage-app" = "Vorlage"; "fremde_app" = "Fremde App*" }[$name]
+            $titel = [W]::Titel($kinder[$name])
+            Pruefe ($titel -like $erwartet) "$name eingebettet ist das Hauptfenster · '$titel'"
         }
     }
 
@@ -155,6 +161,9 @@ try {
 
     # 3. Schließen: Umgebung beendet die Apps sanft und merkt sich die offenen Tabs
     $apps = @(Get-Process vorlage-app, fremde_app -ErrorAction SilentlyContinue)
+    # Handle jetzt öffnen, sonst gibt es nach dem Ende keinen Exit-Code
+    foreach ($p in $apps) { $null = $p.Handle }
+    $namen = @{}; foreach ($p in $apps) { $namen[$p.Id] = $p.ProcessName }
     [void][W]::PostMessage($hwnd, 0x0010, [UIntPtr]0, [IntPtr]::Zero)
     $ende = $host_p.WaitForExit(20000)
     Pruefe $ende "Umgebung beendet sich"
@@ -162,7 +171,7 @@ try {
     Start-Sleep -Seconds 1
     $rest = @(Get-Process vorlage-app, fremde_app -ErrorAction SilentlyContinue)
     Pruefe ($rest.Count -eq 0) "Apps sind mit der Umgebung beendet"
-    foreach ($p in $apps) { $p.Refresh(); if ($p.HasExited) { Pruefe ($p.ExitCode -eq 0) "$($p.ProcessName) endet mit Code $($p.ExitCode)" } }
+    foreach ($p in $apps) { if ($p.HasExited) { Pruefe ($p.ExitCode -eq 0) "$($namen[$p.Id]) endet sanft · Code $($p.ExitCode)" } }
     $json = Get-Content "$t\konfig\einstellungen.json" -Raw
     Pruefe ($ende -and $json -match '"aktiver_tab": "vorlage/vorlage-app.exe"') "Offene Tabs gespeichert"
 }

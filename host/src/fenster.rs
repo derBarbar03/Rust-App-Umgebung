@@ -64,11 +64,23 @@ mod win {
         flaeche: i64,
     }
 
+    /// Hilfsfenster, die sichtbar sind, aber nie gezeigt werden. winit legt pro Prozess eines an,
+    /// sichtbar, durchsichtig und ohne Taskleiste, um Nachrichten zu empfangen.
+    fn hilfsfenster(hwnd: HWND) -> bool {
+        let ex = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32;
+        if ex & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) != 0 || ex & (WS_EX_LAYERED | WS_EX_TRANSPARENT) == (WS_EX_LAYERED | WS_EX_TRANSPARENT) {
+            return true;
+        }
+        let mut klasse = [0u16; 64];
+        let n = unsafe { GetClassNameW(hwnd, klasse.as_mut_ptr(), klasse.len() as i32) };
+        String::from_utf16_lossy(&klasse[..n.max(0) as usize]) == "Winit Thread Event Target"
+    }
+
     unsafe extern "system" fn suchen_cb(hwnd: HWND, l: LPARAM) -> BOOL {
         let s = unsafe { &mut *(l as *mut Suche) };
         let mut pid = 0u32;
         unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
-        if pid != s.pid || unsafe { IsWindowVisible(hwnd) } == 0 || !unsafe { GetWindow(hwnd, GW_OWNER) }.is_null() {
+        if pid != s.pid || unsafe { IsWindowVisible(hwnd) } == 0 || !unsafe { GetWindow(hwnd, GW_OWNER) }.is_null() || hilfsfenster(hwnd) {
             return 1;
         }
         let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
@@ -81,7 +93,7 @@ mod win {
         1
     }
 
-    /// Größtes sichtbares Hauptfenster des Prozesses
+    /// Größtes sichtbares Hauptfenster des Prozesses, ohne Hilfsfenster
     pub fn fenster_suchen(pid: u32) -> Option<Hwnd> {
         let mut s = Suche { pid, best: null_mut(), flaeche: 0 };
         unsafe { EnumWindows(Some(suchen_cb), &mut s as *mut Suche as LPARAM) };
