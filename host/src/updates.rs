@@ -487,6 +487,28 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    /// Echter Download aus einem Release, nur auf Wunsch:
+    /// `UPDATE_TEST_REPO=besitzer/repo APP_UMGEBUNG_TOKEN=… cargo test -- --ignored hinzufuegen_echt`
+    #[test]
+    #[ignore]
+    fn hinzufuegen_echt() {
+        let Ok(repo) = std::env::var("UPDATE_TEST_REPO") else { return };
+        let d = ordner("echt");
+        let (tx, rx) = std::sync::mpsc::channel();
+        hinzufuegen(repo.clone(), d.clone(), vec![], std::env::var("APP_UMGEBUNG_TOKEN").ok(), tx, || {});
+        let Meldung::Hinzugefuegt(ergebnis) = rx.recv_timeout(Duration::from_secs(300)).unwrap() else { panic!("falsche Meldung") };
+        let (id, quelle, tag) = ergebnis.unwrap();
+        let exe = d.join(&id);
+        assert!(exe.is_file(), "{id}");
+        assert_eq!(quelle.repo, repo);
+        assert!(tag.starts_with("build-"), "{tag}");
+        // Gleiche Datei wie im Release: ein zweiter Durchgang findet sie aktuell
+        let r = Client::neu(std::env::var("APP_UMGEBUNG_TOKEN").ok()).neuestes(&repo, None, None).unwrap();
+        assert_eq!(Some(sha256(&exe).unwrap()), r.digest);
+        println!("{id} · {tag} · {} Bytes", std::fs::metadata(&exe).unwrap().len());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn stand_speichern() {
         let d = ordner("stand");

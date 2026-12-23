@@ -321,7 +321,7 @@ impl Umgebung {
             updates::Zustand::Pruefe => ("Sucht Update".into(), theme::TEXT_MUTED),
             updates::Zustand::Aktuell(t) => (if lang { format!("{} · aktuell", build_text(t)) } else { build_text(t) }, theme::TEXT_MUTED),
             updates::Zustand::Laedt(t) => (format!("Lädt {}", build_text(t)), theme::BLUE),
-            updates::Zustand::Installiert(t) => (format!("{} installiert", build_text(t)), theme::PROGRESS),
+            updates::Zustand::Installiert(t) => (if lang { format!("{} installiert", build_text(t)) } else { format!("{} neu", build_text(t)) }, theme::PROGRESS),
             updates::Zustand::Fehler(e) => (if lang { e.clone() } else { "Update-Fehler".into() }, theme::YELLOW),
         })
     }
