@@ -1,0 +1,38 @@
+[package]
+name = "app-umgebung"
+version = "0.1.0"
+edition = "2021"
+description = "Öffnet Rust-Apps als Tabs in einem Fenster"
+publish = false
+
+[[bin]]
+name = "app-umgebung"
+path = "src/main.rs"
+
+[dependencies]
+# Nur OpenGL: eingebettete App-Fenster liegen als Kindfenster über der Fläche der Umgebung
+eframe = { version = "0.38.1", default-features = false, features = ["glow", "accesskit", "clipboard", "default_fonts", "links", "x11", "wayland"] }
+winit = "0.30"
+raw-window-handle = "0.6"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "1"
+dirs = "6"
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[build-dependencies]
+winresource = "0.1"

@@ -1,0 +1,15 @@
+App-Ordner der App-Umgebung
+
+Jede App, die hier liegt, erscheint beim nächsten Start der Umgebung als Kachel.
+
+- Eine einzelne .exe direkt in diesen Ordner legen, oder
+- einen Unterordner mit der .exe und ihren Dateien.
+
+Hat ein Unterordner mehrere .exe, wählt eine Datei app.toml die richtige:
+
+    name = "Meine App"
+    beschreibung = "Was sie tut"
+    exe = "meine-app.exe"
+    einbetten = true
+
+Konsolenprogramme ohne Fenster werden übersprungen.

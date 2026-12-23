@@ -1,0 +1,64 @@
+name: Windows
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: SDK im Plugin ist aktuell
+        shell: bash
+        run: cmp sdk/umgebung.rs plugin/skills/umgebung-app/references/umgebung.rs
+
+      - name: Tests
+        run: cargo test --locked --workspace
+
+      - name: Release-Build
+        run: cargo build --release --locked --workspace --bins --examples
+
+      - name: Paket
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist/App-Umgebung/apps | Out-Null
+          Copy-Item target/release/app-umgebung.exe dist/App-Umgebung/
+          Copy-Item host/apps-LIESMICH.txt dist/App-Umgebung/apps/LIESMICH.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: App-Umgebung
+          path: dist/App-Umgebung
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Vorlage-App
+          path: target/release/vorlage-app.exe
+
+      # Der Runner hat keine Grafikkarte: OpenGL kommt für den Test von Mesa
+      - name: Mesa für den Test holen
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $rel = Invoke-RestMethod https://api.github.com/repos/pal1000/mesa-dist-win/releases/latest -Headers @{ Authorization = "Bearer $env:GH_TOKEN" }
+          $asset = $rel.assets | Where-Object { $_.name -like "*release-msvc.7z" } | Select-Object -First 1
+          Invoke-WebRequest $asset.browser_download_url -OutFile "$env:RUNNER_TEMP\mesa.7z"
+          7z x "$env:RUNNER_TEMP\mesa.7z" "-o$env:RUNNER_TEMP\mesa" -y | Out-Null
+          Get-ChildItem "$env:RUNNER_TEMP\mesa\x64" -Filter *.dll | Select-Object -ExpandProperty Name
+
+      - name: Einbetten unter Windows testen
+        shell: pwsh
+        run: ./.github/windows-test.ps1 -Bin target/release -Mesa "$env:RUNNER_TEMP\mesa\x64" -Ausgabe "$env:RUNNER_TEMP\bilder"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Test-Bilder
+          path: ${{ runner.temp }}/bilder
+          if-no-files-found: ignore

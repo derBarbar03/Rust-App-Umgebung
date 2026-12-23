@@ -1,0 +1,12 @@
+[package]
+name = "vorlage-app"
+version = "0.1.0"
+edition = "2021"
+description = "Beispiel für eine App in der App-Umgebung"
+publish = false
+
+[dependencies]
+eframe = { version = "0.38.1", default-features = false, features = ["glow", "accesskit", "clipboard", "default_fonts", "links", "x11", "wayland"] }
+
+[build-dependencies]
+winresource = "0.1"

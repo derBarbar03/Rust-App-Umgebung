@@ -1,0 +1,942 @@
+//! Oberfläche der Umgebung: Tab-Leiste oben, Startseite mit allen Apps, Einstellungen.
+//! Ein App-Tab zeigt das eingebettete Fenster der App, sonst eine Statusseite.
+
+use crate::einstellungen::{self, Einstellungen};
+use crate::fenster::{self, Hwnd, Job};
+use crate::katalog::{self, AppEintrag, Katalog};
+use crate::prozess::{Prozess, Start};
+use crate::umgebung::{befehl, theme, SDK_VERSION};
+use eframe::egui::{self, pos2, vec2, Align2, Color32, CornerRadius, FontId, Key, Rect, RichText, Sense, Stroke, StrokeKind};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::mpsc::Receiver;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+/// So lange wartet die Umgebung auf das Fenster einer App, bevor sie einen Hinweis zeigt
+const FENSTER_FRIST: Duration = Duration::from_secs(30);
+/// So lange darf sich eine App beim Schließen Zeit lassen
+const SCHLIESS_FRIST: Duration = Duration::from_secs(8);
+/// Höhe der Tab-Leiste
+const LEISTE: f32 = 34.0;
+const START_BREITE: f32 = 78.0;
+
+#[derive(PartialEq, Clone, Copy)]
+enum Seite {
+    Apps,
+    Einstellungen,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Zustand {
+    /// Prozess läuft, Fenster noch nicht gefunden
+    Startet,
+    Eingebettet,
+    /// Läuft in eigenem Fenster: unter Linux, mit `einbetten = false` oder wenn Einbetten scheitert
+    EigenesFenster,
+    Beendet(Option<i32>),
+    /// Start fehlgeschlagen
+    Fehler,
+}
+
+struct Tab {
+    app: AppEintrag,
+    prozess: Option<Prozess>,
+    fenster: Option<Hwnd>,
+    zustand: Zustand,
+    hinweis: String,
+    /// Fenstertitel der App, etwa "Deal-App (3 ungelesen)"
+    titel: String,
+    platziert: Option<[i32; 4]>,
+    fokus: bool,
+}
+
+impl Tab {
+    fn anzeigename(&self) -> &str {
+        if self.titel.trim().is_empty() {
+            &self.app.name
+        } else {
+            &self.titel
+        }
+    }
+
+    fn laeuft(&self) -> bool {
+        matches!(self.zustand, Zustand::Startet | Zustand::Eingebettet | Zustand::EigenesFenster)
+    }
+}
+
+enum Aktion {
+    Aktivieren(Option<usize>),
+    Oeffnen(AppEintrag),
+    Schliessen(usize),
+    NeuStarten(usize),
+}
+
+pub struct Umgebung {
+    einst: Einstellungen,
+    entwurf: Einstellungen,
+    ordner_text: String,
+    konfig: PathBuf,
+    ordner: PathBuf,
+    katalog: Katalog,
+    tabs: Vec<Tab>,
+    aktiv: Option<usize>,
+    seite: Seite,
+    akzent: Color32,
+    host: Option<Hwnd>,
+    job: Option<Job>,
+    befehle: Receiver<usize>,
+    icons: HashMap<String, egui::TextureHandle>,
+    schliessend: Vec<JoinHandle<()>>,
+    titel_zeit: Instant,
+    fenstertitel: String,
+    meldung: Option<(Instant, String)>,
+}
+
+impl Umgebung {
+    pub fn neu(cc: &eframe::CreationContext<'_>, befehle: Receiver<usize>) -> Umgebung {
+        let konfig = einstellungen::konfig_ordner();
+        let einst = Einstellungen::laden(&konfig);
+        let ordner = einstellungen::app_ordner(&einst);
+        einstellungen::ordner_anlegen(&ordner);
+        let eigene = std::env::current_exe().ok();
+        let katalog = katalog::einlesen(&ordner, eigene.as_deref());
+        let akzent = theme::accent(einst.akzent);
+        theme::install_fonts(&cc.egui_ctx);
+        theme::apply(&cc.egui_ctx, akzent);
+        let mut u = Umgebung {
+            entwurf: einst.clone(),
+            ordner_text: einst.app_ordner.as_ref().map(|p| p.display().to_string()).unwrap_or_default(),
+            einst,
+            konfig,
+            ordner,
+            katalog,
+            tabs: Vec::new(),
+            aktiv: None,
+            seite: Seite::Apps,
+            akzent,
+            host: host_fenster(cc),
+            job: Job::neu(),
+            befehle,
+            icons: HashMap::new(),
+            schliessend: Vec::new(),
+            titel_zeit: Instant::now(),
+            fenstertitel: String::new(),
+            meldung: None,
+        };
+        if u.einst.tabs_wiederherstellen {
+            for id in u.einst.offene_tabs.clone() {
+                if let Some(app) = u.katalog.apps.iter().find(|a| a.id == id).cloned() {
+                    u.oeffnen(app, false);
+                }
+            }
+            u.aktiv = u.einst.aktiver_tab.as_ref().and_then(|id| u.tabs.iter().position(|t| &t.app.id == id));
+            if let Some(i) = u.aktiv {
+                u.tabs[i].fokus = true;
+            }
+        }
+        u
+    }
+
+    fn akzent_rgb(&self) -> [u8; 3] {
+        [self.akzent.r(), self.akzent.g(), self.akzent.b()]
+    }
+
+    fn starten(&self, app: &AppEintrag) -> Result<Prozess, String> {
+        let start = Start { host: self.host.filter(|_| fenster::EINBETTEN), akzent: self.akzent_rgb(), job: self.job.as_ref() };
+        Prozess::starten(app, &start).map_err(|e| e.to_string())
+    }
+
+    /// Öffnet eine App als Tab. Ist sie schon offen, wird nur ihr Tab gewählt.
+    fn oeffnen(&mut self, app: AppEintrag, aktivieren: bool) {
+        if let Some(i) = self.tabs.iter().position(|t| t.app.id == app.id) {
+            if !self.tabs[i].laeuft() {
+                self.neu_starten(i);
+            }
+            if aktivieren {
+                self.aktivieren(Some(i));
+            }
+            return;
+        }
+        let (prozess, zustand, hinweis) = match self.starten(&app) {
+            Ok(p) => (Some(p), Zustand::Startet, String::new()),
+            Err(e) => (None, Zustand::Fehler, e),
+        };
+        self.tabs.push(Tab { app, prozess, fenster: None, zustand, hinweis, titel: String::new(), platziert: None, fokus: aktivieren });
+        if aktivieren {
+            self.aktiv = Some(self.tabs.len() - 1);
+        }
+    }
+
+    fn aktivieren(&mut self, ziel: Option<usize>) {
+        self.aktiv = ziel.filter(|i| *i < self.tabs.len());
+        if let Some(i) = self.aktiv {
+            self.tabs[i].fokus = true;
+        }
+    }
+
+    fn neu_starten(&mut self, i: usize) {
+        let tab = &mut self.tabs[i];
+        if let Some(p) = tab.prozess.take() {
+            self.schliessend.push(p.schliessen(tab.fenster.take(), SCHLIESS_FRIST));
+        }
+        let app = tab.app.clone();
+        let ergebnis = self.starten(&app);
+        let tab = &mut self.tabs[i];
+        tab.titel.clear();
+        tab.platziert = None;
+        tab.fenster = None;
+        tab.fokus = true;
+        match ergebnis {
+            Ok(p) => {
+                tab.prozess = Some(p);
+                tab.zustand = Zustand::Startet;
+                tab.hinweis.clear();
+            }
+            Err(e) => {
+                tab.zustand = Zustand::Fehler;
+                tab.hinweis = e;
+            }
+        }
+    }
+
+    fn schliessen(&mut self, i: usize) {
+        let tab = self.tabs.remove(i);
+        if let Some(p) = tab.prozess {
+            self.schliessend.push(p.schliessen(tab.fenster, SCHLIESS_FRIST));
+        }
+        self.aktiv = match self.aktiv {
+            Some(a) if a == i && i < self.tabs.len() => Some(i),
+            Some(a) if a == i => self.tabs.len().checked_sub(1),
+            Some(a) if a > i => Some(a - 1),
+            a => a,
+        };
+        if let Some(a) = self.aktiv {
+            self.tabs[a].fokus = true;
+        }
+    }
+
+    fn befehl(&mut self, b: usize) {
+        let n = self.tabs.len();
+        // Reihenfolge wie in der Leiste: Start, dann die Tabs
+        let pos = self.aktiv.map_or(0, |i| i + 1);
+        match b {
+            befehl::NAECHSTER_TAB => {
+                let ziel = (pos + 1) % (n + 1);
+                self.aktivieren(ziel.checked_sub(1));
+            }
+            befehl::VORHERIGER_TAB => {
+                let ziel = (pos + n) % (n + 1);
+                self.aktivieren(ziel.checked_sub(1));
+            }
+            befehl::START => self.aktiv = None,
+            x if (befehl::TAB + 1..=befehl::TAB + 9).contains(&x) && n > 0 => {
+                let k = x - befehl::TAB;
+                self.aktivieren(Some(if k == 9 { n - 1 } else { (k - 1).min(n - 1) }));
+            }
+            _ => {}
+        }
+    }
+
+    fn tastatur(&mut self, ctx: &egui::Context) {
+        let befehle = ctx.input(|i| {
+            let mut v = Vec::new();
+            if i.modifiers.command && !i.modifiers.alt {
+                if i.key_pressed(Key::Tab) {
+                    v.push(if i.modifiers.shift { befehl::VORHERIGER_TAB } else { befehl::NAECHSTER_TAB });
+                }
+                if i.key_pressed(Key::T) {
+                    v.push(befehl::START);
+                }
+                let zahlen = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8, Key::Num9];
+                for (n, k) in zahlen.iter().enumerate() {
+                    if i.key_pressed(*k) {
+                        v.push(befehl::TAB + n + 1);
+                    }
+                }
+            }
+            v
+        });
+        for b in befehle {
+            self.befehl(b);
+        }
+    }
+
+    /// Prozesse prüfen, Fenster suchen und einbetten, Titel lesen
+    fn aktualisieren(&mut self) {
+        self.schliessend.retain(|h| !h.is_finished());
+        let titel_lesen = self.titel_zeit.elapsed() > Duration::from_secs(1);
+        if titel_lesen {
+            self.titel_zeit = Instant::now();
+        }
+        let host = self.host.filter(|_| fenster::EINBETTEN);
+        for tab in &mut self.tabs {
+            let Some(p) = &mut tab.prozess else { continue };
+            if let Some(code) = p.beendet() {
+                if tab.zustand != Zustand::Beendet(code) {
+                    tab.zustand = Zustand::Beendet(code);
+                    tab.fenster = None;
+                    tab.titel.clear();
+                }
+                continue;
+            }
+            if tab.zustand == Zustand::Eingebettet && !tab.fenster.is_some_and(fenster::existiert) {
+                // Die App hat ihr Fenster neu erzeugt: erneut suchen
+                tab.zustand = Zustand::Startet;
+                tab.fenster = None;
+            }
+            if tab.zustand == Zustand::Startet {
+                match host {
+                    Some(h) if tab.app.einbetten => {
+                        if let Some(f) = fenster::fenster_suchen(p.pid) {
+                            if fenster::einbetten(h, f) {
+                                tab.fenster = Some(f);
+                                tab.zustand = Zustand::Eingebettet;
+                                tab.platziert = None;
+                            } else {
+                                tab.zustand = Zustand::EigenesFenster;
+                                tab.hinweis = "Einbetten fehlgeschlagen".into();
+                            }
+                        }
+                    }
+                    _ => tab.zustand = Zustand::EigenesFenster,
+                }
+            }
+            if titel_lesen {
+                if let Some(f) = tab.fenster {
+                    tab.titel = fenster::titel(f);
+                }
+            }
+        }
+    }
+
+    /// Setzt das aktive App-Fenster auf die Inhaltsfläche, alle anderen daneben außer Sicht.
+    /// Außer Sicht statt versteckt, damit die Apps im Hintergrund weiterlaufen.
+    fn fenster_platzieren(&mut self, ctx: &egui::Context, inhalt: Option<Rect>) {
+        let Some(host) = self.host.filter(|_| fenster::EINBETTEN) else { return };
+        let ppp = ctx.pixels_per_point();
+        let px = |r: Rect| {
+            [(r.min.x * ppp).round() as i32, (r.min.y * ppp).round() as i32, (r.width() * ppp).round() as i32, (r.height() * ppp).round() as i32]
+        };
+        let ziel_aktiv = inhalt.map(px);
+        let host_eingabe = ctx.memory(|m| m.focused().is_some());
+        for (i, tab) in self.tabs.iter_mut().enumerate() {
+            let (Zustand::Eingebettet, Some(f)) = (tab.zustand, tab.fenster) else { continue };
+            if !fenster::ist_eingebettet(host, f) {
+                fenster::einbetten(host, f);
+                tab.platziert = None;
+            }
+            let aktiv = Some(i) == self.aktiv;
+            let ziel = match (aktiv, ziel_aktiv) {
+                (true, Some(r)) => r,
+                _ => {
+                    let b = tab.platziert.or(ziel_aktiv).unwrap_or([0, LEISTE as i32, 1200, 800]);
+                    if b[0] < 0 {
+                        b
+                    } else {
+                        [-(b[2] + 200), b[1], b[2], b[3]]
+                    }
+                }
+            };
+            if tab.platziert != Some(ziel) {
+                fenster::platzieren(f, ziel);
+                tab.platziert = Some(ziel);
+            }
+            if aktiv {
+                if tab.fokus {
+                    fenster::fokus_setzen(f);
+                    tab.fokus = false;
+                } else if !host_eingabe {
+                    fenster::fokus_weitergeben(host, f);
+                }
+            }
+        }
+    }
+
+    fn icon(&mut self, ctx: &egui::Context, app: &AppEintrag) -> Option<egui::TextureHandle> {
+        if let Some(t) = self.icons.get(&app.id) {
+            return Some(t.clone());
+        }
+        let b = app.icon.as_ref()?;
+        let img = egui::ColorImage::from_rgba_unmultiplied([b.breite, b.hoehe], &b.rgba);
+        let t = ctx.load_texture(format!("icon-{}", app.id), img, egui::TextureOptions::LINEAR);
+        self.icons.insert(app.id.clone(), t.clone());
+        Some(t)
+    }
+
+    fn ausfuehren(&mut self, a: Aktion) {
+        match a {
+            Aktion::Aktivieren(z) => self.aktivieren(z),
+            Aktion::Oeffnen(app) => self.oeffnen(app, true),
+            Aktion::Schliessen(i) => self.schliessen(i),
+            Aktion::NeuStarten(i) => self.neu_starten(i),
+        }
+    }
+
+    // ---------------------------------------------------------------- Tab-Leiste
+
+    fn tab_leiste(&mut self, ui: &mut egui::Ui) -> Option<Aktion> {
+        let mut aktion = None;
+        let ctx = ui.ctx().clone();
+        let rect = ui.max_rect();
+        ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+        let rechts = if self.aktiv.is_some() { 110.0 } else { 0.0 };
+        let n = self.tabs.len().max(1) as f32;
+        let breite = ((rect.width() - START_BREITE - rechts) / n).clamp(110.0, 230.0);
+        ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, theme::BORDER));
+        ui.horizontal(|ui| {
+            let start = TabAnsicht { text: "Start", icon: None, monogramm: None, aktiv: self.aktiv.is_none(), schliessbar: false, laedt: false, gedimmt: false };
+            if tab_zeichnen(ui, egui::Id::unique("tab-start"), START_BREITE, start, self.akzent).0.clicked() {
+                aktion = Some(Aktion::Aktivieren(None));
+            }
+            for i in 0..self.tabs.len() {
+                let app = self.tabs[i].app.clone();
+                let icon = self.icon(&ctx, &app);
+                let tab = &self.tabs[i];
+                let ansicht = TabAnsicht {
+                    text: tab.anzeigename(),
+                    icon: icon.as_ref(),
+                    monogramm: app.name.chars().next(),
+                    aktiv: self.aktiv == Some(i),
+                    schliessbar: true,
+                    laedt: tab.zustand == Zustand::Startet,
+                    gedimmt: !tab.laeuft(),
+                };
+                let (resp, schliessen) = tab_zeichnen(ui, egui::Id::unique(("tab", &app.id)), breite, ansicht, self.akzent);
+                if schliessen {
+                    aktion = Some(Aktion::Schliessen(i));
+                } else if resp.clicked() {
+                    aktion = Some(Aktion::Aktivieren(Some(i)));
+                }
+            }
+        });
+        // Aktionen rechts. Keine Menüs oder Tooltips: Sie lägen unter dem Fenster der App.
+        if let Some(i) = self.aktiv {
+            let r = Rect::from_min_max(pos2(rect.right() - rechts, rect.top()), rect.right_bottom());
+            if leisten_knopf(ui, r.shrink2(vec2(10.0, 5.0)), "Neu starten", self.akzent).clicked() {
+                aktion = Some(Aktion::NeuStarten(i));
+            }
+        }
+        aktion
+    }
+
+    // ---------------------------------------------------------------- Startseite
+
+    fn seitenleiste(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(18.0);
+        ui.horizontal(|ui| {
+            ui.add_space(6.0);
+            ui.label(RichText::new("App-Umgebung").size(17.0).strong().color(self.akzent));
+        });
+        let offen = self.tabs.iter().filter(|t| t.laeuft()).count();
+        ui.horizontal(|ui| {
+            ui.add_space(6.0);
+            ui.label(RichText::new(format!("{} Apps · {} offen", self.katalog.apps.len(), offen)).small().color(theme::TEXT_MUTED));
+        });
+        ui.add_space(14.0);
+        ui.spacing_mut().item_spacing.y = 4.0;
+        for (s, name) in [(Seite::Apps, "Apps"), (Seite::Einstellungen, "Einstellungen")] {
+            if theme::nav_item(ui, self.seite == s, name, self.akzent).clicked() {
+                self.seite = s;
+            }
+        }
+        ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+            ui.add_space(12.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.add_space(6.0);
+                ui.label(RichText::new(kurzer_pfad(&self.ordner, 30)).small().color(theme::TEXT_MUTED))
+                    .on_hover_text(self.ordner.display().to_string());
+            });
+            ui.horizontal(|ui| {
+                ui.add_space(6.0);
+                ui.label(RichText::new("App-Ordner").small().color(theme::TEXT_SOFT));
+            });
+        });
+    }
+
+    fn apps_seite(&mut self, ui: &mut egui::Ui) -> Option<Aktion> {
+        let mut aktion = None;
+        theme::page_title(ui, "Apps", self.akzent);
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            let w = ((ui.available_width() - 3.0 * ui.spacing().item_spacing.x) / 4.0).clamp(140.0, 260.0);
+            if theme::wide_button(ui, "Ordner öffnen", w).clicked() {
+                einstellungen::ordner_anlegen(&self.ordner);
+                fenster::ordner_oeffnen(&self.ordner);
+            }
+            if theme::wide_button(ui, "Neu einlesen", w).clicked() {
+                self.katalog = katalog::einlesen(&self.ordner, std::env::current_exe().ok().as_deref());
+                self.icons.clear();
+                self.meldung = Some((Instant::now(), format!("{} Apps gefunden", self.katalog.apps.len())));
+            }
+            if let Some((t, m)) = &self.meldung {
+                if t.elapsed() < Duration::from_secs(4) {
+                    ui.add_space(8.0);
+                    ui.label(RichText::new(m).color(theme::TEXT_MUTED));
+                }
+            }
+        });
+        ui.add_space(16.0);
+        if self.katalog.apps.is_empty() {
+            ui.label(RichText::new("Keine Apps gefunden").size(15.0).color(theme::TEXT));
+            ui.add_space(4.0);
+            ui.label(RichText::new("Eine .exe oder einen Ordner mit App in den App-Ordner legen. Beim nächsten Start ist sie da.").color(theme::TEXT_MUTED));
+        }
+        let ctx = ui.ctx().clone();
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            let abstand = 12.0;
+            let verfuegbar = ui.available_width() - 4.0;
+            let spalten = ((verfuegbar + abstand) / (270.0 + abstand)).floor().max(1.0) as usize;
+            let breite = (verfuegbar - abstand * (spalten - 1) as f32) / spalten as f32;
+            let apps = self.katalog.apps.clone();
+            for reihe in apps.chunks(spalten) {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = abstand;
+                    for app in reihe {
+                        let tab = self.tabs.iter().find(|t| t.app.id == app.id);
+                        let status = match tab.map(|t| t.zustand) {
+                            Some(Zustand::Startet) => ("Startet".to_string(), theme::BLUE),
+                            Some(Zustand::Eingebettet | Zustand::EigenesFenster) => ("Läuft".to_string(), theme::RUNNING),
+                            Some(Zustand::Beendet(Some(c))) if c != 0 => (format!("Abgestürzt · Code {c}"), theme::RED),
+                            Some(Zustand::Beendet(_)) => ("Beendet".to_string(), theme::TEXT_MUTED),
+                            Some(Zustand::Fehler) => ("Start fehlgeschlagen".to_string(), theme::RED),
+                            None => (app.exe.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(), theme::TEXT_MUTED),
+                        };
+                        let icon = self.icon(&ctx, app);
+                        if karte(ui, app, icon.as_ref(), breite, &status, self.akzent).clicked() {
+                            aktion = Some(Aktion::Oeffnen(app.clone()));
+                        }
+                    }
+                });
+                ui.add_space(abstand - ui.spacing().item_spacing.y);
+            }
+            if !self.katalog.hinweise.is_empty() {
+                ui.add_space(12.0);
+                theme::section_title(ui, "Nicht geladen", self.akzent);
+                for h in &self.katalog.hinweise {
+                    ui.label(RichText::new(h).color(theme::TEXT_MUTED));
+                }
+            }
+        });
+        aktion
+    }
+
+    fn einstellungen_seite(&mut self, ui: &mut egui::Ui) {
+        theme::page_title(ui, "Einstellungen", self.akzent);
+        ui.add_space(10.0);
+        theme::section_title(ui, "Darstellung", self.akzent);
+        egui::Grid::new("darstellung").num_columns(2).spacing([24.0, 10.0]).min_col_width(160.0).show(ui, |ui| {
+            ui.label("Akzentfarbe");
+            ui.horizontal(|ui| {
+                let mut eigene = self.entwurf.akzent.is_some();
+                ui.radio_value(&mut eigene, false, "Windows-Farbe");
+                ui.radio_value(&mut eigene, true, "Eigene");
+                if eigene {
+                    let mut rgb = self.entwurf.akzent.unwrap_or(self.akzent_rgb());
+                    egui::color_picker::color_edit_button_srgb(ui, &mut rgb);
+                    self.entwurf.akzent = Some(rgb);
+                } else {
+                    self.entwurf.akzent = None;
+                }
+            });
+            ui.end_row();
+        });
+        ui.label(RichText::new("Offene Apps übernehmen eine neue Farbe beim nächsten Öffnen").small().color(theme::TEXT_MUTED));
+        ui.add_space(18.0);
+        theme::section_title(ui, "Apps", self.akzent);
+        egui::Grid::new("apps").num_columns(2).spacing([24.0, 10.0]).min_col_width(160.0).show(ui, |ui| {
+            ui.label("App-Ordner");
+            ui.horizontal(|ui| {
+                let standard = einstellungen::standard_ordner().display().to_string();
+                ui.add(egui::TextEdit::singleline(&mut self.ordner_text).hint_text(standard).desired_width(420.0));
+                if ui.button("Standard").clicked() {
+                    self.ordner_text.clear();
+                }
+            });
+            ui.end_row();
+            ui.label("Beim Start");
+            ui.checkbox(&mut self.entwurf.tabs_wiederherstellen, "Zuletzt offene Apps wieder öffnen");
+            ui.end_row();
+        });
+        ui.add_space(22.0);
+        ui.horizontal(|ui| {
+            if theme::action_button(ui, "Speichern", self.akzent).clicked() {
+                self.speichern(ui.ctx());
+            }
+            ui.add_space(4.0);
+            if ui.add_sized([110.0, 32.0], egui::Button::new("Verwerfen")).clicked() {
+                self.entwurf = self.einst.clone();
+                self.ordner_text = self.einst.app_ordner.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
+            }
+            if let Some((t, m)) = &self.meldung {
+                if t.elapsed() < Duration::from_secs(4) {
+                    ui.add_space(8.0);
+                    ui.label(RichText::new(m).color(theme::PROGRESS));
+                }
+            }
+        });
+        ui.add_space(28.0);
+        ui.label(
+            RichText::new(format!("App-Umgebung {} · SDK {} · {}", env!("CARGO_PKG_VERSION"), SDK_VERSION, self.konfig.display()))
+                .small()
+                .color(theme::TEXT_MUTED),
+        );
+    }
+
+    fn speichern(&mut self, ctx: &egui::Context) {
+        let mut neu = self.entwurf.clone();
+        let text = self.ordner_text.trim();
+        neu.app_ordner = (!text.is_empty()).then(|| PathBuf::from(text));
+        neu.offene_tabs = self.einst.offene_tabs.clone();
+        neu.aktiver_tab = self.einst.aktiver_tab.clone();
+        if neu.akzent != self.einst.akzent {
+            self.akzent = theme::accent(neu.akzent);
+            theme::apply(ctx, self.akzent);
+        }
+        let ordner_neu = neu.app_ordner != self.einst.app_ordner;
+        self.einst = neu;
+        self.entwurf = self.einst.clone();
+        if ordner_neu {
+            self.ordner = einstellungen::app_ordner(&self.einst);
+            einstellungen::ordner_anlegen(&self.ordner);
+            self.katalog = katalog::einlesen(&self.ordner, std::env::current_exe().ok().as_deref());
+            self.icons.clear();
+        }
+        let text = match self.einst.speichern(&self.konfig) {
+            Ok(()) => "Gespeichert".to_string(),
+            Err(e) => format!("Nicht gespeichert · {e}"),
+        };
+        self.meldung = Some((Instant::now(), text));
+    }
+
+    // ---------------------------------------------------------------- App-Tab ohne Fenster
+
+    fn app_seite(&mut self, ui: &mut egui::Ui, i: usize) -> Option<Aktion> {
+        let mut aktion = None;
+        let tab = &self.tabs[i];
+        theme::page_title(ui, &tab.app.name, self.akzent);
+        ui.add_space(6.0);
+        let (text, farbe) = match tab.zustand {
+            Zustand::Startet if tab.prozess.as_ref().is_some_and(|p| p.gestartet.elapsed() > FENSTER_FRIST) => {
+                ("Kein Fenster gefunden".to_string(), theme::YELLOW)
+            }
+            Zustand::Startet => ("Startet".to_string(), theme::BLUE),
+            Zustand::Eingebettet => ("Läuft".to_string(), theme::RUNNING),
+            Zustand::EigenesFenster => ("Läuft in eigenem Fenster".to_string(), theme::RUNNING),
+            Zustand::Beendet(Some(c)) if c != 0 => (format!("Abgestürzt · Code {c}"), theme::RED),
+            Zustand::Beendet(_) => ("Beendet".to_string(), theme::TEXT_MUTED),
+            Zustand::Fehler => ("Start fehlgeschlagen".to_string(), theme::RED),
+        };
+        ui.horizontal(|ui| {
+            if tab.zustand == Zustand::Startet {
+                ui.add(egui::Spinner::new().size(14.0).color(farbe));
+            }
+            ui.label(RichText::new(text).size(15.0).color(farbe));
+        });
+        let hinweis = match tab.zustand {
+            Zustand::EigenesFenster if tab.hinweis.is_empty() && !fenster::EINBETTEN => "Einbetten gibt es nur unter Windows".to_string(),
+            Zustand::EigenesFenster if tab.hinweis.is_empty() => "In app.toml steht einbetten = false".to_string(),
+            _ => tab.hinweis.clone(),
+        };
+        if !hinweis.is_empty() {
+            ui.label(RichText::new(hinweis).color(theme::TEXT_MUTED));
+        }
+        ui.label(RichText::new(tab.app.exe.display().to_string()).small().color(theme::TEXT_MUTED));
+        ui.add_space(14.0);
+        let startet_lange = tab.zustand == Zustand::Startet && tab.prozess.as_ref().is_some_and(|p| p.gestartet.elapsed() > FENSTER_FRIST);
+        ui.horizontal(|ui| match tab.zustand {
+            Zustand::Beendet(_) | Zustand::Fehler => {
+                if theme::action_button(ui, "Neu starten", theme::RUNNING).clicked() {
+                    aktion = Some(Aktion::NeuStarten(i));
+                }
+                if ui.add_sized([130.0, 32.0], egui::Button::new("Tab schließen")).clicked() {
+                    aktion = Some(Aktion::Schliessen(i));
+                }
+            }
+            Zustand::EigenesFenster => {
+                if theme::action_button(ui, "Beenden", theme::RED).clicked() {
+                    aktion = Some(Aktion::Schliessen(i));
+                }
+                if ui.add_sized([130.0, 32.0], egui::Button::new("Neu starten")).clicked() {
+                    aktion = Some(Aktion::NeuStarten(i));
+                }
+            }
+            Zustand::Startet if startet_lange => {
+                if theme::action_button(ui, "Beenden", theme::RED).clicked() {
+                    aktion = Some(Aktion::Schliessen(i));
+                }
+                if ui.add_sized([130.0, 32.0], egui::Button::new("Neu starten")).clicked() {
+                    aktion = Some(Aktion::NeuStarten(i));
+                }
+            }
+            _ => {}
+        });
+        let log = tab.prozess.as_ref().map(|p| p.log_zeilen()).unwrap_or_default();
+        if !log.is_empty() {
+            ui.add_space(18.0);
+            theme::section_title(ui, "Ausgabe", self.akzent);
+            egui::Frame::new().fill(theme::CARD).stroke(Stroke::new(1.0, theme::BORDER)).corner_radius(theme::RADIUS).inner_margin(10).show(ui, |ui| {
+                egui::ScrollArea::vertical().auto_shrink([false, false]).stick_to_bottom(true).show(ui, |ui| {
+                    for z in log.iter().rev().take(300).rev() {
+                        ui.label(RichText::new(z).monospace().size(12.0).color(theme::TEXT_SOFT));
+                    }
+                });
+            });
+        }
+        aktion
+    }
+
+    fn fenstertitel_setzen(&mut self, ctx: &egui::Context) {
+        let t = match self.aktiv {
+            Some(i) => format!("{} · App-Umgebung", self.tabs[i].anzeigename()),
+            None => "App-Umgebung".to_string(),
+        };
+        if t != self.fenstertitel {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(t.clone()));
+            self.fenstertitel = t;
+        }
+    }
+}
+
+impl eframe::App for Umgebung {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        while let Ok(b) = self.befehle.try_recv() {
+            self.befehl(b);
+        }
+        self.tastatur(&ctx);
+        self.aktualisieren();
+
+        let mut aktion = None;
+        let leiste = egui::Frame::new().fill(theme::BAR);
+        egui::Panel::top("tabs").frame(leiste).exact_size(LEISTE).show(ui, |ui| aktion = self.tab_leiste(ui));
+
+        let mut inhalt = None;
+        match self.aktiv {
+            None => {
+                let seite = egui::Frame::new().fill(theme::BG).inner_margin(egui::Margin::symmetric(8, 0));
+                egui::Panel::left("navigation").frame(seite).resizable(false).exact_size(200.0).show(ui, |ui| self.seitenleiste(ui));
+                let rahmen = egui::Frame::central_panel(&ctx.global_style()).inner_margin(egui::Margin { left: 20, right: 16, top: 14, bottom: 10 });
+                egui::CentralPanel::default().frame(rahmen).show(ui, |ui| match self.seite {
+                    Seite::Apps => {
+                        if let Some(a) = self.apps_seite(ui) {
+                            aktion = Some(a);
+                        }
+                    }
+                    Seite::Einstellungen => self.einstellungen_seite(ui),
+                });
+            }
+            Some(i) => {
+                let eingebettet = self.tabs[i].zustand == Zustand::Eingebettet;
+                let rahmen = if eingebettet {
+                    egui::Frame::new().fill(theme::BG)
+                } else {
+                    egui::Frame::new().fill(theme::BG).inner_margin(egui::Margin { left: 28, right: 24, top: 22, bottom: 16 })
+                };
+                egui::CentralPanel::default().frame(rahmen).show(ui, |ui| {
+                    if eingebettet {
+                        inhalt = Some(ui.max_rect());
+                    } else if let Some(a) = self.app_seite(ui, i) {
+                        aktion = Some(a);
+                    }
+                });
+            }
+        }
+        if let Some(a) = aktion {
+            self.ausfuehren(a);
+            ctx.request_repaint();
+        }
+        // Nach einer Aktion kann die Fläche eine andere sein: dann im nächsten Bild platzieren
+        if self.aktiv.is_none() || self.aktiv.is_some_and(|i| self.tabs[i].zustand == Zustand::Eingebettet) {
+            self.fenster_platzieren(&ctx, inhalt.filter(|_| self.aktiv.is_some()));
+        }
+        self.fenstertitel_setzen(&ctx);
+        if self.tabs.iter().any(|t| t.zustand == Zustand::Startet) {
+            ctx.request_repaint_after(Duration::from_millis(100));
+        } else if !self.tabs.is_empty() || !self.schliessend.is_empty() {
+            ctx.request_repaint_after(Duration::from_millis(500));
+        }
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.einst.offene_tabs = self.tabs.iter().filter(|t| t.laeuft()).map(|t| t.app.id.clone()).collect();
+        self.einst.aktiver_tab = self.aktiv.map(|i| self.tabs[i].app.id.clone());
+        let _ = self.einst.speichern(&self.konfig);
+        let mut warten: Vec<JoinHandle<()>> = self.schliessend.drain(..).collect();
+        for tab in self.tabs.drain(..) {
+            if let Some(p) = tab.prozess {
+                warten.push(p.schliessen(tab.fenster, SCHLIESS_FRIST));
+            }
+        }
+        for h in warten {
+            let _ = h.join();
+        }
+    }
+}
+
+/// Fenster-Handle der Umgebung, nur unter Windows
+fn host_fenster(cc: &eframe::CreationContext<'_>) -> Option<Hwnd> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    match cc.window_handle().ok()?.as_raw() {
+        RawWindowHandle::Win32(h) => Some(h.hwnd.get()),
+        _ => None,
+    }
+}
+
+pub fn programmsymbol() -> egui::IconData {
+    eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).unwrap_or_default()
+}
+
+// -------------------------------------------------------------------- Bausteine
+
+struct TabAnsicht<'a> {
+    text: &'a str,
+    icon: Option<&'a egui::TextureHandle>,
+    monogramm: Option<char>,
+    aktiv: bool,
+    schliessbar: bool,
+    laedt: bool,
+    gedimmt: bool,
+}
+
+/// Ein Tab der Kopfleiste. Aktiv: Text im Akzent und Akzentlinie unten. Hover: Text im Akzent.
+/// Gibt die Antwort des Tabs zurück und ob das Kreuz oder die mittlere Maustaste ihn schließen soll.
+fn tab_zeichnen(ui: &mut egui::Ui, id: egui::Id, breite: f32, a: TabAnsicht, akzent: Color32) -> (egui::Response, bool) {
+    let (rect, _) = ui.allocate_exact_size(vec2(breite, LEISTE), Sense::hover());
+    let resp = ui.interact(rect, id, Sense::click());
+    let ueber = ui.rect_contains_pointer(rect);
+    let h = ui.ctx().animate_bool_with_time(id.with("h"), ueber && !a.aktiv, theme::EASE);
+    let painter = ui.painter().clone();
+    let fill = if a.aktiv { theme::BG } else { theme::BAR.lerp_to_gamma(theme::SURFACE, h) };
+    painter.rect_filled(rect, 0.0, fill);
+    painter.vline(rect.right() - 0.5, rect.y_range(), Stroke::new(1.0, theme::BORDER));
+    if a.aktiv {
+        painter.rect_filled(Rect::from_min_max(pos2(rect.left(), rect.bottom() - 2.0), rect.right_bottom()), 0.0, akzent);
+    }
+    let farbe = if resp.is_pointer_button_down_on() && !a.aktiv {
+        theme::TEXT_STRONG
+    } else if a.aktiv {
+        akzent
+    } else if a.gedimmt {
+        theme::TEXT_MUTED.lerp_to_gamma(akzent, h)
+    } else {
+        theme::TEXT_SOFT.lerp_to_gamma(akzent, h)
+    };
+    let mut x = rect.left() + 12.0;
+    let symbol = Rect::from_min_size(pos2(x, rect.center().y - 8.0), vec2(16.0, 16.0));
+    let hat_symbol = a.laedt || a.icon.is_some() || a.monogramm.is_some();
+    if a.laedt {
+        egui::Spinner::new().size(13.0).color(akzent).paint_at(ui, symbol);
+    } else if let Some(t) = a.icon {
+        let tint = if a.gedimmt { Color32::from_white_alpha(110) } else { Color32::WHITE };
+        painter.image(t.id(), symbol, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), tint);
+    } else if let Some(c) = a.monogramm {
+        monogramm(&painter, symbol, c, if a.gedimmt { theme::TEXT_MUTED } else { akzent }, 11.0);
+    }
+    if hat_symbol {
+        x += 24.0;
+    }
+    let kreuz = Rect::from_center_size(pos2(rect.right() - 17.0, rect.center().y), vec2(18.0, 18.0));
+    let ende = if a.schliessbar { kreuz.left() - 6.0 } else { rect.right() - 12.0 };
+    let galley = gekuerzt(ui, a.text, 13.0, (ende - x).max(10.0), farbe);
+    painter.galley(pos2(x, rect.center().y - galley.size().y / 2.0), galley, farbe);
+    let mut schliessen = false;
+    if a.schliessbar {
+        if ueber || a.aktiv {
+            let k = ui.interact(kreuz, id.with("x"), Sense::click());
+            let c = if k.hovered() {
+                painter.rect_filled(kreuz, CornerRadius::same(theme::RADIUS), theme::HOVER);
+                theme::TEXT_STRONG
+            } else {
+                theme::TEXT_MUTED
+            };
+            painter.text(kreuz.center(), Align2::CENTER_CENTER, "×", FontId::proportional(15.0), c);
+            schliessen = k.clicked();
+        }
+        schliessen |= resp.middle_clicked();
+    }
+    if ueber {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    (resp, schliessen)
+}
+
+/// Menüpunkt der Kopfleiste: 12 px in Text leise, bei Hover Rahmen und Text im Akzent
+fn leisten_knopf(ui: &mut egui::Ui, rect: Rect, text: &str, akzent: Color32) -> egui::Response {
+    let resp = ui.interact(rect, egui::Id::unique(("leiste", text)), Sense::click());
+    let h = ui.ctx().animate_bool_with_time(resp.id, resp.hovered(), theme::EASE);
+    let painter = ui.painter();
+    painter.rect(
+        rect,
+        CornerRadius::same(theme::RADIUS),
+        theme::BG,
+        Stroke::new(1.0, theme::BORDER.lerp_to_gamma(akzent, h)),
+        StrokeKind::Inside,
+    );
+    let farbe = if resp.is_pointer_button_down_on() { theme::TEXT_STRONG } else { theme::TEXT_MUTED.lerp_to_gamma(akzent, h) };
+    painter.text(rect.center(), Align2::CENTER_CENTER, text, FontId::proportional(12.0), farbe);
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp
+}
+
+/// Kachel einer App. Hover: Fläche heller, Rahmen und Name im Akzent.
+fn karte(ui: &mut egui::Ui, app: &AppEintrag, icon: Option<&egui::TextureHandle>, breite: f32, status: &(String, Color32), akzent: Color32) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(breite, 88.0), Sense::click());
+    let h = ui.ctx().animate_bool_with_time(resp.id, resp.hovered(), theme::EASE);
+    let painter = ui.painter().clone();
+    painter.rect(
+        rect,
+        CornerRadius::same(theme::RADIUS),
+        theme::CARD.lerp_to_gamma(theme::CARD_HOVER, h),
+        Stroke::new(1.0, theme::BORDER.lerp_to_gamma(akzent, h)),
+        StrokeKind::Inside,
+    );
+    let symbol = Rect::from_min_size(rect.min + vec2(16.0, 16.0), vec2(40.0, 40.0));
+    match icon {
+        Some(t) => {
+            painter.image(t.id(), symbol, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+        }
+        None => monogramm(&painter, symbol, app.name.chars().next().unwrap_or('?'), akzent, 20.0),
+    }
+    let x = symbol.right() + 14.0;
+    let platz = (rect.right() - 14.0 - x).max(20.0);
+    let name_farbe = theme::TEXT.lerp_to_gamma(akzent, h);
+    let name = gekuerzt(ui, &app.name, 15.0, platz, name_farbe);
+    painter.galley(pos2(x, rect.top() + 14.0), name, name_farbe);
+    if !app.beschreibung.is_empty() {
+        let b = gekuerzt(ui, &app.beschreibung, 12.0, platz, theme::TEXT_MUTED);
+        painter.galley(pos2(x, rect.top() + 38.0), b, theme::TEXT_MUTED);
+    }
+    let s = gekuerzt(ui, &status.0, 11.0, platz, status.1);
+    painter.galley(pos2(x, rect.bottom() - 26.0), s, status.1);
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp
+}
+
+/// Anfangsbuchstabe auf getönter Fläche, wenn die App kein Symbol hat
+fn monogramm(painter: &egui::Painter, rect: Rect, c: char, akzent: Color32, groesse: f32) {
+    painter.rect(rect, CornerRadius::same(theme::RADIUS), theme::mix(theme::BG, akzent, 0.16), Stroke::new(1.0, theme::mix(theme::BORDER, akzent, 0.5)), StrokeKind::Inside);
+    painter.text(rect.center(), Align2::CENTER_CENTER, c.to_uppercase().to_string(), FontId::proportional(groesse), akzent);
+}
+
+/// Pfad mit höchstens `max` Zeichen, vorne gekürzt: das Ende sagt mehr
+fn kurzer_pfad(p: &std::path::Path, max: usize) -> String {
+    let s = p.display().to_string();
+    let n = s.chars().count();
+    if n <= max {
+        return s;
+    }
+    let rest: String = s.chars().skip(n - (max - 1)).collect();
+    format!("…{rest}")
+}
+
+/// Einzeiliger Text, der mit … endet, wenn er nicht passt
+fn gekuerzt(ui: &egui::Ui, text: &str, groesse: f32, breite: f32, farbe: Color32) -> std::sync::Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), FontId::proportional(groesse), farbe);
+    job.wrap = egui::text::TextWrapping { max_width: breite, max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
+    ui.fonts_mut(|f| f.layout_job(job))
+}

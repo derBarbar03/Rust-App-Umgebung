@@ -1,0 +1,23 @@
+# .github/workflows/windows.yml: baut die exe für die App-Umgebung
+name: Windows
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Tests
+        run: cargo test --locked
+      - name: Release-Build
+        run: cargo build --release --locked --bin meine-app
+      - uses: actions/upload-artifact@v4
+        with:
+          name: meine-app-windows
+          path: target/release/meine-app.exe

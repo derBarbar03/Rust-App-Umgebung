@@ -1,0 +1,11 @@
+{
+  "name": "rust-app-umgebung",
+  "owner": { "name": "derBarbar03" },
+  "plugins": [
+    {
+      "name": "rust-app-umgebung",
+      "source": "./plugin",
+      "description": "Rust-Apps für die App-Umgebung im Design Minimal Dark bauen"
+    }
+  ]
+}
