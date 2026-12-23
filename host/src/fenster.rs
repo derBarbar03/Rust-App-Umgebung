@@ -143,16 +143,12 @@ mod win {
         unsafe { IsWindow(h(kind)) != 0 }
     }
 
+    /// Fenstertitel. GetWindowTextW liefert bei Kindfenstern anderer Prozesse nichts,
+    /// InternalGetWindowText liest den Titel ohne Nachricht an die App, hängt also nie.
     pub fn titel(kind: Hwnd) -> String {
-        unsafe {
-            let n = GetWindowTextLengthW(h(kind));
-            if n <= 0 {
-                return String::new();
-            }
-            let mut buf = vec![0u16; n as usize + 1];
-            let len = GetWindowTextW(h(kind), buf.as_mut_ptr(), buf.len() as i32);
-            String::from_utf16_lossy(&buf[..len.max(0) as usize])
-        }
+        let mut buf = [0u16; 512];
+        let len = unsafe { InternalGetWindowText(h(kind), buf.as_mut_ptr(), buf.len() as i32) };
+        String::from_utf16_lossy(&buf[..len.clamp(0, buf.len() as i32) as usize])
     }
 
     /// Tastaturfokus an die App, wenn ihn gerade die Umgebung selbst hat.

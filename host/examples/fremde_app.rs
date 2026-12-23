@@ -6,10 +6,16 @@ use eframe::egui;
 
 struct Fremd {
     text: String,
+    titel_gesetzt: bool,
 }
 
 impl eframe::App for Fremd {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        // Eigener Fenstertitel wie bei der Deal-App: Er muss im Tab erscheinen
+        if !self.titel_gesetzt {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Title("Fremde App · 3 neu".into()));
+            self.titel_gesetzt = true;
+        }
         egui::CentralPanel::default().show(ui, |ui| {
             ui.heading("Fremde App ohne SDK");
             ui.label("Gestartet mit eframe::run_native, Rahmen und Taskleiste wie immer.");
@@ -24,5 +30,5 @@ fn main() -> eframe::Result {
         renderer: eframe::Renderer::Glow,
         ..Default::default()
     };
-    eframe::run_native("Fremde App", options, Box::new(|_cc| Ok(Box::new(Fremd { text: "Tippen zum Testen".into() }))))
+    eframe::run_native("Fremde App", options, Box::new(|_cc| Ok(Box::new(Fremd { text: "Tippen zum Testen".into(), titel_gesetzt: false }))))
 }

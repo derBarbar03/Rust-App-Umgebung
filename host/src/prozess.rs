@@ -3,6 +3,7 @@
 
 use crate::fenster::{self, Hwnd, Job};
 use crate::katalog::AppEintrag;
+use crate::protokoll::protokoll;
 use crate::umgebung::{hex, ENV_AKZENT, ENV_HOST};
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read};
@@ -81,18 +82,22 @@ impl Prozess {
     /// Bittet die App, sich zu schließen, und wartet im Hintergrund höchstens `frist`, dann wird sie beendet.
     pub fn schliessen(mut self, fenster: Option<Hwnd>, frist: Duration) -> JoinHandle<()> {
         if self.beendet().is_none() {
+            protokoll!("PID {} soll sich schließen · Fenster {fenster:?}", self.pid);
             match fenster {
                 Some(f) => fenster::loesen_und_schliessen(f),
                 None => fenster::prozess_schliessen(self.pid),
             }
+            protokoll!("PID {} gebeten", self.pid);
         }
         std::thread::spawn(move || {
             let ende = Instant::now() + frist;
             loop {
                 if !matches!(self.kind.try_wait(), Ok(None)) {
+                    protokoll!("PID {} beendet", self.pid);
                     return;
                 }
                 if Instant::now() >= ende {
+                    protokoll!("PID {} reagiert nicht · wird beendet", self.pid);
                     let _ = self.kind.kill();
                     let _ = self.kind.wait();
                     return;

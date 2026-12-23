@@ -1,5 +1,6 @@
 # Prüft das Einbetten unter echtem Windows: Umgebung mit zwei Apps starten,
-# Kindfenster, Tab-Wechsel per App-Nachricht und sauberes Beenden kontrollieren.
+# Kindfenster, Tab-Wechsel per App-Nachricht, Tab-Titel und sauberes Beenden kontrollieren.
+# Ergebnisse und Protokoll erscheinen als Hinweise im Lauf, Bildschirmfotos als Artefakt.
 param(
     [Parameter(Mandatory)] [string] $Bin,
     [Parameter(Mandatory)] [string] $Mesa,
@@ -32,19 +33,35 @@ public static class W {
 }
 "@
 
-$fehler = @()
+$bericht = New-Object System.Collections.Generic.List[string]
+$fehler = 0
 function Pruefe([bool] $ok, [string] $text) {
-    if ($ok) { Write-Output "::notice::OK · $text" } else { Write-Output "::error::FEHLER · $text"; $script:fehler += $text }
+    if ($ok) { $bericht.Add("OK      $text") } else { $bericht.Add("FEHLER  $text"); $script:fehler++ }
+}
+function Melde([string] $titel, [string] $text) {
+    if (-not $text) { $text = "leer" }
+    $text = $text -replace '%', '%25' -replace "`r", '' -replace "`n", '%0A'
+    Write-Output "::notice title=$titel::$text"
 }
 function Bild([string] $name) {
-    $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-    $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
-    $g = [System.Drawing.Graphics]::FromImage($bmp)
-    $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
-    $bmp.Save((Join-Path $Ausgabe "$name.png"))
-    $g.Dispose(); $bmp.Dispose()
+    try {
+        $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+        $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+        $g = [System.Drawing.Graphics]::FromImage($bmp)
+        $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+        $bmp.Save((Join-Path $Ausgabe "$name.png"))
+        $g.Dispose(); $bmp.Dispose()
+    } catch { $bericht.Add("Bild $name nicht möglich: $_") }
 }
 function Rechteck([IntPtr] $h) { $r = New-Object W+RECT; [void][W]::GetWindowRect($h, [ref]$r); $r }
+function Prozesse {
+    $zeilen = foreach ($n in @("app-umgebung", "vorlage-app", "fremde_app")) {
+        foreach ($p in @(Get-Process $n -ErrorAction SilentlyContinue)) {
+            "$n PID $($p.Id) · antwortet $($p.Responding) · Fenster $($p.MainWindowHandle) · Titel '$($p.MainWindowTitle)'"
+        }
+    }
+    ($zeilen -join "`n")
+}
 
 # Aufbau: Umgebung, App mit SDK, App ohne SDK. Mesa liefert OpenGL ohne Grafikkarte.
 $t = Join-Path $env:RUNNER_TEMP "umgebung-test"
@@ -54,81 +71,110 @@ Copy-Item "$Bin\app-umgebung.exe" $t
 Copy-Item "$Bin\vorlage-app.exe" "$t\apps\Vorlage"
 Copy-Item "$Bin\examples\fremde_app.exe" "$t\apps\Fremd"
 foreach ($d in @($t, "$t\apps\Vorlage", "$t\apps\Fremd")) { Copy-Item "$Mesa\*.dll" $d }
-[IO.File]::WriteAllText("$t\konfig\einstellungen.json", '{"offene_tabs":["vorlage/vorlage-app.exe","fremd/fremde_app.exe"],"aktiver_tab":"vorlage/vorlage-app.exe"}')
-$env:APP_UMGEBUNG_ORDNER = "$t\apps"
-$env:APP_UMGEBUNG_KONFIG = "$t\konfig"
 $env:GALLIUM_DRIVER = "llvmpipe"
 
-$host_p = Start-Process "$t\app-umgebung.exe" -PassThru
-$hwnd = [IntPtr]::Zero
-for ($i = 0; $i -lt 60 -and $hwnd -eq [IntPtr]::Zero; $i++) {
-    Start-Sleep -Milliseconds 500
-    $host_p.Refresh()
-    if ($host_p.HasExited) { break }
-    $hwnd = $host_p.MainWindowHandle
-}
-Pruefe ($hwnd -ne [IntPtr]::Zero) "Umgebung hat ein Fenster"
-if ($hwnd -eq [IntPtr]::Zero) { Bild "0-kein-fenster"; exit 1 }
+$host_p = $null
+try {
+    # 1. Jede App allein: Läuft OpenGL auf dem Runner?
+    foreach ($a in @(@("Vorlage", "$t\apps\Vorlage\vorlage-app.exe"), @("Fremd", "$t\apps\Fremd\fremde_app.exe"))) {
+        $p = Start-Process $a[1] -PassThru -RedirectStandardError "$t\$($a[0])-allein.txt"
+        Start-Sleep -Seconds 6
+        $p.Refresh()
+        Pruefe ((-not $p.HasExited) -and $p.MainWindowHandle -ne [IntPtr]::Zero) "$($a[0]) läuft allein · Fenster $($p.MainWindowHandle)"
+        if ($a[0] -eq "Vorlage") { Bild "0-vorlage-allein" }
+        if (-not $p.HasExited) { [void]$p.CloseMainWindow(); if (-not $p.WaitForExit(8000)) { $p.Kill() } }
+        $err = Get-Content "$t\$($a[0])-allein.txt" -Raw -ErrorAction SilentlyContinue
+        if ($err) { Melde "$($a[0]) allein stderr" $err }
+    }
 
-# Beide Apps müssen als Kindfenster der Umgebung hängen
-$kinder = @{}
-for ($i = 0; $i -lt 80 -and $kinder.Count -lt 2; $i++) {
-    Start-Sleep -Milliseconds 500
-    foreach ($name in @("vorlage-app", "fremde_app")) {
-        $p = Get-Process $name -ErrorAction SilentlyContinue | Select-Object -First 1
-        if ($p) {
-            $k = [W]::KindVon($hwnd, [uint32]$p.Id)
-            if ($k -ne [IntPtr]::Zero) { $kinder[$name] = $k }
+    # 2. Umgebung mit beiden Apps als offene Tabs
+    [IO.File]::WriteAllText("$t\konfig\einstellungen.json", '{"offene_tabs":["vorlage/vorlage-app.exe","fremd/fremde_app.exe"],"aktiver_tab":"vorlage/vorlage-app.exe"}')
+    $env:APP_UMGEBUNG_ORDNER = "$t\apps"
+    $env:APP_UMGEBUNG_KONFIG = "$t\konfig"
+    $host_p = Start-Process "$t\app-umgebung.exe" -PassThru -RedirectStandardError "$t\umgebung-err.txt" -RedirectStandardOutput "$t\umgebung-out.txt"
+    $hwnd = [IntPtr]::Zero
+    for ($i = 0; $i -lt 60 -and $hwnd -eq [IntPtr]::Zero; $i++) {
+        Start-Sleep -Milliseconds 500
+        $host_p.Refresh()
+        if ($host_p.HasExited) { break }
+        $hwnd = $host_p.MainWindowHandle
+    }
+    Pruefe ($hwnd -ne [IntPtr]::Zero) "Umgebung hat ein Fenster"
+    if ($hwnd -eq [IntPtr]::Zero) { Bild "1-kein-fenster"; throw "kein Fenster" }
+
+    $kinder = @{}
+    for ($i = 0; $i -lt 60 -and $kinder.Count -lt 2; $i++) {
+        Start-Sleep -Milliseconds 500
+        foreach ($name in @("vorlage-app", "fremde_app")) {
+            $p = Get-Process $name -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($p) {
+                $k = [W]::KindVon($hwnd, [uint32]$p.Id)
+                if ($k -ne [IntPtr]::Zero) { $kinder[$name] = $k }
+            }
         }
     }
-}
-Start-Sleep -Seconds 2
-Bild "1-vorlage"
-foreach ($name in @("vorlage-app", "fremde_app")) {
-    Pruefe ($kinder.ContainsKey($name)) "$name ist eingebettet"
-    if ($kinder.ContainsKey($name)) {
-        $stil = [W]::GetWindowLong($kinder[$name], -16)
-        Pruefe (($stil -band 0x40000000) -ne 0) "$name hat WS_CHILD"
-        Pruefe (($stil -band 0x00C00000) -eq 0) "$name hat keine Titelleiste"
+    Start-Sleep -Seconds 2
+    Bild "1-vorlage"
+    Melde "Prozesse nach dem Start" (Prozesse)
+    $host_p.Refresh()
+    Pruefe $host_p.Responding "Umgebung antwortet"
+    foreach ($name in @("vorlage-app", "fremde_app")) {
+        Pruefe ($kinder.ContainsKey($name)) "$name ist eingebettet"
+        if ($kinder.ContainsKey($name)) {
+            $stil = [W]::GetWindowLong($kinder[$name], -16)
+            Pruefe ((($stil -band 0x40000000) -ne 0) -and (($stil -band 0x00C00000) -eq 0)) "$name ist Kindfenster ohne Titelleiste"
+        }
     }
-}
 
-if ($kinder.Count -eq 2) {
-    $h = Rechteck $hwnd
-    $v = Rechteck $kinder["vorlage-app"]
-    $f = Rechteck $kinder["fremde_app"]
-    Pruefe ($v.Left -ge $h.Left -and $v.Top -gt $h.Top) "Aktiver Tab Vorlage liegt in der Umgebung · $($v.Left),$($v.Top)"
-    Pruefe ($f.Right -le $h.Left) "Inaktiver Tab liegt außer Sicht · $($f.Left),$($f.Top)"
+    if ($kinder.Count -eq 2) {
+        $h = Rechteck $hwnd
+        $v = Rechteck $kinder["vorlage-app"]
+        $f = Rechteck $kinder["fremde_app"]
+        Pruefe ($v.Left -ge $h.Left -and $v.Top -gt $h.Top) "Aktiver Tab Vorlage liegt in der Umgebung · $($v.Left),$($v.Top)"
+        Pruefe ($f.Right -le $h.Left) "Inaktiver Tab liegt außer Sicht · $($f.Left),$($f.Top)"
 
-    # Strg+Tab aus der App: dieselbe Nachricht, die das SDK schickt
-    $nachricht = [W]::RegisterWindowMessage("RustAppUmgebung.Befehl")
-    [void][W]::PostMessage($hwnd, $nachricht, [UIntPtr]1, [IntPtr]::Zero)
-    Start-Sleep -Seconds 2
-    Bild "2-fremd"
-    $v = Rechteck $kinder["vorlage-app"]
-    $f = Rechteck $kinder["fremde_app"]
-    Pruefe ($f.Left -ge $h.Left -and $v.Right -le $h.Left) "Tab-Wechsel per App-Nachricht"
+        # Strg+Tab aus einer App: dieselbe Nachricht, die das SDK schickt
+        $nachricht = [W]::RegisterWindowMessage("RustAppUmgebung.Befehl")
+        [void][W]::PostMessage($hwnd, $nachricht, [UIntPtr]1, [IntPtr]::Zero)
+        Start-Sleep -Seconds 3
+        Bild "2-fremd"
+        $v = Rechteck $kinder["vorlage-app"]
+        $f = Rechteck $kinder["fremde_app"]
+        Pruefe ($f.Left -ge $h.Left -and $v.Right -le $h.Left) "Tab-Wechsel per App-Nachricht"
+        $host_p.Refresh()
+        Pruefe ($host_p.MainWindowTitle -like "*3 neu*") "Titel der App im Tab · '$($host_p.MainWindowTitle)'"
 
-    [void][W]::PostMessage($hwnd, $nachricht, [UIntPtr]3, [IntPtr]::Zero)
-    Start-Sleep -Seconds 2
-    Bild "3-start"
-    $f = Rechteck $kinder["fremde_app"]
-    Pruefe ($f.Right -le $h.Left) "Startseite verdeckt keine App"
-    [void][W]::PostMessage($hwnd, $nachricht, [UIntPtr]11, [IntPtr]::Zero)
+        [void][W]::PostMessage($hwnd, $nachricht, [UIntPtr]3, [IntPtr]::Zero)
+        Start-Sleep -Seconds 2
+        Bild "3-start"
+        $f = Rechteck $kinder["fremde_app"]
+        Pruefe ($f.Right -le $h.Left) "Startseite verdeckt keine App"
+        [void][W]::PostMessage($hwnd, $nachricht, [UIntPtr]11, [IntPtr]::Zero)
+        Start-Sleep -Seconds 1
+    }
+
+    # 3. Schließen: Umgebung beendet die Apps sanft und merkt sich die offenen Tabs
+    $apps = @(Get-Process vorlage-app, fremde_app -ErrorAction SilentlyContinue)
+    [void][W]::PostMessage($hwnd, 0x0010, [UIntPtr]0, [IntPtr]::Zero)
+    $ende = $host_p.WaitForExit(20000)
+    Pruefe $ende "Umgebung beendet sich"
+    if (-not $ende) { Melde "Prozesse beim Schließen" (Prozesse) }
     Start-Sleep -Seconds 1
+    $rest = @(Get-Process vorlage-app, fremde_app -ErrorAction SilentlyContinue)
+    Pruefe ($rest.Count -eq 0) "Apps sind mit der Umgebung beendet"
+    foreach ($p in $apps) { $p.Refresh(); if ($p.HasExited) { Pruefe ($p.ExitCode -eq 0) "$($p.ProcessName) endet mit Code $($p.ExitCode)" } }
+    $json = Get-Content "$t\konfig\einstellungen.json" -Raw
+    Pruefe ($ende -and $json -match '"aktiver_tab": "vorlage/vorlage-app.exe"') "Offene Tabs gespeichert"
 }
-
-# Schließen: Umgebung beendet die Apps sanft und merkt sich die offenen Tabs
-$apps = Get-Process vorlage-app, fremde_app -ErrorAction SilentlyContinue
-[void][W]::PostMessage($hwnd, 0x0010, [UIntPtr]0, [IntPtr]::Zero)
-$ende = $host_p.WaitForExit(30000)
-Pruefe $ende "Umgebung beendet sich"
-Start-Sleep -Seconds 1
-$rest = Get-Process vorlage-app, fremde_app -ErrorAction SilentlyContinue
-Pruefe ($null -eq $rest) "Apps sind mit der Umgebung beendet"
-foreach ($p in $apps) { $p.Refresh(); if ($p.HasExited) { Pruefe ($p.ExitCode -eq 0) "$($p.ProcessName) endet mit Code $($p.ExitCode)" } }
-$json = Get-Content "$t\konfig\einstellungen.json" -Raw
-Pruefe ($json -match "vorlage/vorlage-app.exe" -and $json -match "fremd/fremde_app.exe") "Offene Tabs gespeichert"
-if ($rest) { $rest | Stop-Process -Force }
-
-if ($fehler.Count -gt 0) { exit 1 }
+catch {
+    $bericht.Add("ABBRUCH $_")
+    $script:fehler++
+}
+finally {
+    foreach ($n in @("app-umgebung", "vorlage-app", "fremde_app")) { Get-Process $n -ErrorAction SilentlyContinue | Stop-Process -Force }
+    Melde "Protokoll der Umgebung" (Get-Content "$t\konfig\protokoll.txt" -Raw -ErrorAction SilentlyContinue)
+    $err = Get-Content "$t\umgebung-err.txt" -Raw -ErrorAction SilentlyContinue
+    if ($err) { Melde "Umgebung stderr" $err }
+    Melde "Ergebnis" ($bericht -join "`n")
+}
+if ($fehler -gt 0) { Write-Output "::error::$fehler Prüfungen fehlgeschlagen"; exit 1 }

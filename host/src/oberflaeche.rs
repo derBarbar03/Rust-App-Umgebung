@@ -4,6 +4,7 @@
 use crate::einstellungen::{self, Einstellungen};
 use crate::fenster::{self, Hwnd, Job};
 use crate::katalog::{self, AppEintrag, Katalog};
+use crate::protokoll::protokoll;
 use crate::prozess::{Prozess, Start};
 use crate::umgebung::{befehl, theme, SDK_VERSION};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, CornerRadius, FontId, Key, Rect, RichText, Sense, Stroke, StrokeKind};
@@ -91,6 +92,7 @@ pub struct Umgebung {
     titel_zeit: Instant,
     fenstertitel: String,
     meldung: Option<(Instant, String)>,
+    bilder: u64,
 }
 
 impl Umgebung {
@@ -123,7 +125,12 @@ impl Umgebung {
             titel_zeit: Instant::now(),
             fenstertitel: String::new(),
             meldung: None,
+            bilder: 0,
         };
+        protokoll!("App-Ordner {} · {} Apps · Fenster {:?} · Job {}", u.ordner.display(), u.katalog.apps.len(), u.host, u.job.is_some());
+        for h in &u.katalog.hinweise {
+            protokoll!("Nicht geladen: {h}");
+        }
         if u.einst.tabs_wiederherstellen {
             for id in u.einst.offene_tabs.clone() {
                 if let Some(app) = u.katalog.apps.iter().find(|a| a.id == id).cloned() {
@@ -144,7 +151,12 @@ impl Umgebung {
 
     fn starten(&self, app: &AppEintrag) -> Result<Prozess, String> {
         let start = Start { host: self.host.filter(|_| fenster::EINBETTEN), akzent: self.akzent_rgb(), job: self.job.as_ref() };
-        Prozess::starten(app, &start).map_err(|e| e.to_string())
+        let p = Prozess::starten(app, &start).map_err(|e| e.to_string());
+        match &p {
+            Ok(p) => protokoll!("{} gestartet · PID {}", app.name, p.pid),
+            Err(e) => protokoll!("{} startet nicht: {e}", app.name),
+        }
+        p
     }
 
     /// Öffnet eine App als Tab. Ist sie schon offen, wird nur ihr Tab gewählt.
@@ -202,6 +214,7 @@ impl Umgebung {
 
     fn schliessen(&mut self, i: usize) {
         let tab = self.tabs.remove(i);
+        protokoll!("{} wird geschlossen", tab.app.name);
         if let Some(p) = tab.prozess {
             self.schliessend.push(p.schliessen(tab.fenster, SCHLIESS_FRIST));
         }
@@ -217,6 +230,7 @@ impl Umgebung {
     }
 
     fn befehl(&mut self, b: usize) {
+        protokoll!("Befehl {b}");
         let n = self.tabs.len();
         // Reihenfolge wie in der Leiste: Start, dann die Tabs
         let pos = self.aktiv.map_or(0, |i| i + 1);
@@ -274,6 +288,7 @@ impl Umgebung {
             let Some(p) = &mut tab.prozess else { continue };
             if let Some(code) = p.beendet() {
                 if tab.zustand != Zustand::Beendet(code) {
+                    protokoll!("{} beendet · Code {code:?}", tab.app.name);
                     tab.zustand = Zustand::Beendet(code);
                     tab.fenster = None;
                     tab.titel.clear();
@@ -289,11 +304,14 @@ impl Umgebung {
                 match host {
                     Some(h) if tab.app.einbetten => {
                         if let Some(f) = fenster::fenster_suchen(p.pid) {
+                            protokoll!("Fenster von {} gefunden · {f:#x} · bette ein", tab.app.name);
                             if fenster::einbetten(h, f) {
+                                protokoll!("{} eingebettet", tab.app.name);
                                 tab.fenster = Some(f);
                                 tab.zustand = Zustand::Eingebettet;
                                 tab.platziert = None;
                             } else {
+                                protokoll!("Einbetten von {} fehlgeschlagen", tab.app.name);
                                 tab.zustand = Zustand::EigenesFenster;
                                 tab.hinweis = "Einbetten fehlgeschlagen".into();
                             }
@@ -323,6 +341,7 @@ impl Umgebung {
         for (i, tab) in self.tabs.iter_mut().enumerate() {
             let (Zustand::Eingebettet, Some(f)) = (tab.zustand, tab.fenster) else { continue };
             if !fenster::ist_eingebettet(host, f) {
+                protokoll!("{} hing nicht mehr in der Umgebung · bette neu ein", tab.app.name);
                 fenster::einbetten(host, f);
                 tab.platziert = None;
             }
@@ -339,6 +358,11 @@ impl Umgebung {
                 }
             };
             if tab.platziert != Some(ziel) {
+                let sichtbar = ziel[0] >= 0;
+                let wechsel = tab.platziert.map(|p| p[0] >= 0) != Some(sichtbar);
+                if wechsel {
+                    protokoll!("{} {} · {ziel:?}", tab.app.name, if sichtbar { "sichtbar" } else { "außer Sicht" });
+                }
                 fenster::platzieren(f, ziel);
                 tab.platziert = Some(ziel);
             }
@@ -701,6 +725,10 @@ impl Umgebung {
 impl eframe::App for Umgebung {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        self.bilder += 1;
+        if self.bilder == 1 {
+            protokoll!("Erstes Bild");
+        }
         while let Ok(b) = self.befehle.try_recv() {
             self.befehl(b);
         }
@@ -746,10 +774,9 @@ impl eframe::App for Umgebung {
             self.ausfuehren(a);
             ctx.request_repaint();
         }
-        // Nach einer Aktion kann die Fläche eine andere sein: dann im nächsten Bild platzieren
-        if self.aktiv.is_none() || self.aktiv.is_some_and(|i| self.tabs[i].zustand == Zustand::Eingebettet) {
-            self.fenster_platzieren(&ctx, inhalt.filter(|_| self.aktiv.is_some()));
-        }
+        // Immer platzieren: Auch über einer Statusseite darf kein App-Fenster liegen bleiben.
+        // Die Fläche ist für alle App-Tabs dieselbe, ein Tab-Wechsel in diesem Bild passt also.
+        self.fenster_platzieren(&ctx, inhalt.filter(|_| self.aktiv.is_some()));
         self.fenstertitel_setzen(&ctx);
         if self.tabs.iter().any(|t| t.zustand == Zustand::Startet) {
             ctx.request_repaint_after(Duration::from_millis(100));
@@ -759,6 +786,7 @@ impl eframe::App for Umgebung {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        protokoll!("Umgebung schließt · {} Tabs", self.tabs.len());
         self.einst.offene_tabs = self.tabs.iter().filter(|t| t.laeuft()).map(|t| t.app.id.clone()).collect();
         self.einst.aktiver_tab = self.aktiv.map(|i| self.tabs[i].app.id.clone());
         let _ = self.einst.speichern(&self.konfig);
@@ -771,6 +799,7 @@ impl eframe::App for Umgebung {
         for h in warten {
             let _ = h.join();
         }
+        protokoll!("Alle Apps beendet");
     }
 }
 

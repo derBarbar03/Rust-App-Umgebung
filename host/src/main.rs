@@ -8,13 +8,18 @@ mod einstellungen;
 mod fenster;
 mod katalog;
 mod oberflaeche;
+mod protokoll;
 mod prozess;
+
+use protokoll::protokoll;
 
 use eframe::egui;
 use std::sync::mpsc::channel;
 use std::sync::{Arc, OnceLock};
 
 fn main() -> eframe::Result {
+    protokoll::starten(&einstellungen::konfig_ordner());
+    protokoll!("App-Umgebung {} startet", env!("CARGO_PKG_VERSION"));
     fenster::host_vorbereiten();
     // Befehle aus den Apps, etwa Strg+Tab, kommen als Fensternachricht an
     let (tx, rx) = channel::<usize>();
@@ -52,12 +57,18 @@ fn main() -> eframe::Result {
     }
     #[cfg(not(windows))]
     drop(tx);
-    eframe::run_native(
+    let ergebnis = eframe::run_native(
         "App-Umgebung",
         options,
         Box::new(move |cc| {
+            protokoll!("Fenster und OpenGL bereit");
             let _ = kontext.set(cc.egui_ctx.clone());
             Ok(Box::new(oberflaeche::Umgebung::neu(cc, rx)))
         }),
-    )
+    );
+    if let Err(e) = &ergebnis {
+        protokoll!("Fehler: {e}");
+    }
+    protokoll!("App-Umgebung beendet");
+    ergebnis
 }
