@@ -53,6 +53,8 @@ Die Tastenkürzel gehen auch, wenn eine App den Fokus hat, sofern sie das SDK nu
 
 Einstellungen: Akzentfarbe, Windows-Farbe oder eigene, App-Ordner und ob die zuletzt offenen Apps beim Start wieder aufgehen. Gespeichert in `%APPDATA%\Rust-App-Umgebung\einstellungen.json`.
 
+Was beim Starten, Einbetten und Beenden passiert, steht in `%APPDATA%\Rust-App-Umgebung\protokoll.txt`. Die Datei beginnt mit jedem Start neu.
+
 ## So funktioniert es
 
 Jede App läuft als eigener Prozess. Die Umgebung startet sie, sucht ihr Fenster und macht es unter Windows zum rahmenlosen Kindfenster ihres eigenen Fensters. Stürzt eine App ab, läuft die Umgebung weiter.
@@ -61,6 +63,8 @@ Jede App läuft als eigener Prozess. Die Umgebung startet sie, sucht ihr Fenster
 - Beim Schließen bekommt eine App ein normales Schließen und 8 Sekunden Zeit, danach wird sie beendet.
 - Stürzt die Umgebung ab, beendet Windows die Apps mit. Programme, die eine App startet, etwa der Browser für einen Link, bleiben.
 - Die Umgebung zeichnet mit OpenGL, damit sie nicht über die App-Fenster malt.
+
+Geprüft auf echtem Windows bei jedem Push: `.github/windows-test.ps1` startet die Umgebung mit einer App mit und einer ohne SDK und kontrolliert Einbetten, Tab-Wechsel aus der App, Tab-Titel, Startseite und sanftes Beenden.
 
 ### Apps mit und ohne SDK
 
