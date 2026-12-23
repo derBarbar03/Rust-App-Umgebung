@@ -4,6 +4,8 @@ version = "0.1.0"
 edition = "2021"
 # Steht auf der Kachel in der App-Umgebung
 description = "Kurz, was die App tut"
+# Hieraus holt die App-Umgebung die Updates
+repository = "https://github.com/besitzer/meine-app"
 
 [dependencies]
 eframe = "0.38"

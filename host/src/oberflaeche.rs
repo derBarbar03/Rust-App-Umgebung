@@ -7,10 +7,11 @@ use crate::katalog::{self, AppEintrag, Katalog};
 use crate::protokoll::protokoll;
 use crate::prozess::{Prozess, Start};
 use crate::umgebung::{befehl, theme, SDK_VERSION};
+use crate::updates::{self, build_text, Meldung, Quelle, Ziel, UMGEBUNG, UMGEBUNG_EXE};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, CornerRadius, FontId, Key, Rect, RichText, Sense, Stroke, StrokeKind};
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::mpsc::Receiver;
+use std::sync::mpsc::{channel, Receiver, Sender};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -30,6 +31,8 @@ enum Seite {
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Zustand {
+    /// Beim Start: wartet, bis die Update-Prüfung fertig ist, und startet dann mit der neuen Version
+    Wartet,
     /// Prozess läuft, Fenster noch nicht gefunden
     Startet,
     Eingebettet,
@@ -50,9 +53,15 @@ struct Tab {
     titel: String,
     platziert: Option<[i32; 4]>,
     fokus: bool,
+    /// Update installiert, während die App lief: Neustart bringt die neue Version
+    update_bereit: bool,
 }
 
 impl Tab {
+    fn neu(app: AppEintrag, prozess: Option<Prozess>, zustand: Zustand, hinweis: String, fokus: bool) -> Tab {
+        Tab { app, prozess, fenster: None, zustand, hinweis, titel: String::new(), platziert: None, fokus, update_bereit: false }
+    }
+
     fn anzeigename(&self) -> &str {
         if self.titel.trim().is_empty() {
             &self.app.name
@@ -62,13 +71,13 @@ impl Tab {
     }
 
     fn laeuft(&self) -> bool {
-        matches!(self.zustand, Zustand::Startet | Zustand::Eingebettet | Zustand::EigenesFenster)
+        matches!(self.zustand, Zustand::Wartet | Zustand::Startet | Zustand::Eingebettet | Zustand::EigenesFenster)
     }
 }
 
 enum Aktion {
     Aktivieren(Option<usize>),
-    Oeffnen(AppEintrag),
+    Oeffnen(Box<AppEintrag>),
     Schliessen(usize),
     NeuStarten(usize),
 }
@@ -93,6 +102,18 @@ pub struct Umgebung {
     fenstertitel: String,
     meldung: Option<(Instant, String)>,
     bilder: u64,
+    // Updates
+    stand: updates::Stand,
+    upd: HashMap<String, updates::Zustand>,
+    upd_tx: Sender<Meldung>,
+    upd_rx: Receiver<Meldung>,
+    pruefung_laeuft: bool,
+    umgebung_neu: bool,
+    token_text: String,
+    github_offen: bool,
+    github_eingabe: String,
+    github_laeuft: bool,
+    github_status: Option<(bool, String)>,
 }
 
 impl Umgebung {
@@ -101,12 +122,19 @@ impl Umgebung {
         let einst = Einstellungen::laden(&konfig);
         let ordner = einstellungen::app_ordner(&einst);
         einstellungen::ordner_anlegen(&ordner);
-        let eigene = std::env::current_exe().ok();
-        let katalog = katalog::einlesen(&ordner, eigene.as_deref());
+        // Reste früherer Updates: umbenannte alte exe und halbe Downloads
+        updates::aufraeumen(&ordner);
+        if let Some(dir) = crate::eigene_exe().parent() {
+            updates::aufraeumen(dir);
+        }
+        let stand = updates::Stand::laden(&konfig);
+        let katalog = katalog::einlesen(&ordner, Some(crate::eigene_exe()), &stand.verknuepft);
+        let (upd_tx, upd_rx) = channel();
         let akzent = theme::accent(einst.akzent);
         theme::install_fonts(&cc.egui_ctx);
         theme::apply(&cc.egui_ctx, akzent);
         let mut u = Umgebung {
+            token_text: einst.token().unwrap_or_default(),
             entwurf: einst.clone(),
             ordner_text: einst.app_ordner.as_ref().map(|p| p.display().to_string()).unwrap_or_default(),
             einst,
@@ -126,15 +154,31 @@ impl Umgebung {
             fenstertitel: String::new(),
             meldung: None,
             bilder: 0,
+            stand,
+            upd: HashMap::new(),
+            upd_tx,
+            upd_rx,
+            pruefung_laeuft: false,
+            umgebung_neu: false,
+            github_offen: false,
+            github_eingabe: String::new(),
+            github_laeuft: false,
+            github_status: None,
         };
         protokoll!("App-Ordner {} · {} Apps · Fenster {:?} · Job {}", u.ordner.display(), u.katalog.apps.len(), u.host, u.job.is_some());
         for h in &u.katalog.hinweise {
             protokoll!("Nicht geladen: {h}");
         }
+        // Erst Updates, dann die zuletzt offenen Apps: So starten sie gleich in der neuen Version
+        let pruefen = u.einst.updates_beim_start;
         if u.einst.tabs_wiederherstellen {
             for id in u.einst.offene_tabs.clone() {
                 if let Some(app) = u.katalog.apps.iter().find(|a| a.id == id).cloned() {
-                    u.oeffnen(app, false);
+                    if pruefen {
+                        u.tabs.push(Tab::neu(app, None, Zustand::Wartet, String::new(), false));
+                    } else {
+                        u.oeffnen(app, false);
+                    }
                 }
             }
             u.aktiv = u.einst.aktiver_tab.as_ref().and_then(|id| u.tabs.iter().position(|t| &t.app.id == id));
@@ -142,7 +186,144 @@ impl Umgebung {
                 u.tabs[i].fokus = true;
             }
         }
+        if pruefen {
+            u.pruefung_starten(&cc.egui_ctx);
+        }
         u
+    }
+
+    // ---------------------------------------------------------------- Updates
+
+    /// Was sich aktualisieren lässt: die Umgebung selbst und jede App mit GitHub-Repo.
+    /// Nur unter Windows, und nur Apps als .exe: Die Releases enthalten Windows-Programme.
+    fn update_ziele(&self) -> Vec<Ziel> {
+        let mut v = Vec::new();
+        let selbst = cfg!(windows) && std::env::var_os("APP_UMGEBUNG_NACH_UPDATE").is_none();
+        if let (true, Some(repo)) = (selbst, updates::repo_aus(env!("CARGO_PKG_REPOSITORY"))) {
+            v.push(Ziel {
+                id: UMGEBUNG.into(),
+                exe: crate::eigene_exe().to_path_buf(),
+                quelle: Quelle { repo, asset: Some(UMGEBUNG_EXE.into()) },
+                installiert: self.stand.installiert.get(UMGEBUNG).cloned(),
+            });
+        }
+        for app in &self.katalog.apps {
+            let ist_exe = app.exe.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe"));
+            if let (Some(q), true) = (&app.quelle, ist_exe) {
+                v.push(Ziel { id: app.id.clone(), exe: app.exe.clone(), quelle: q.clone(), installiert: self.stand.installiert.get(&app.id).cloned() });
+            }
+        }
+        v
+    }
+
+    /// Einmal beim Start: alle Ziele prüfen und Updates installieren
+    fn pruefung_starten(&mut self, ctx: &egui::Context) {
+        let ziele = self.update_ziele();
+        protokoll!("Update-Prüfung · {} Ziele · Token {}", ziele.len(), self.einst.token().is_some());
+        if ziele.is_empty() {
+            self.pruefung_fertig(ctx);
+            return;
+        }
+        self.pruefung_laeuft = true;
+        let c = ctx.clone();
+        updates::pruefen(ziele, self.einst.token(), self.upd_tx.clone(), move || c.request_repaint());
+    }
+
+    fn updates_verarbeiten(&mut self, ctx: &egui::Context) {
+        while let Ok(m) = self.upd_rx.try_recv() {
+            match m {
+                Meldung::Ziel(id, z) => {
+                    if let updates::Zustand::Installiert(tag) | updates::Zustand::Aktuell(tag) = &z {
+                        if self.stand.installiert.get(&id) != Some(tag) {
+                            self.stand.installiert.insert(id.clone(), tag.clone());
+                            self.stand.speichern(&self.konfig);
+                        }
+                    }
+                    if matches!(z, updates::Zustand::Installiert(_)) {
+                        if id == UMGEBUNG {
+                            self.umgebung_neu = true;
+                        }
+                        for t in &mut self.tabs {
+                            if t.app.id == id && t.prozess.is_some() && t.laeuft() {
+                                t.update_bereit = true;
+                            }
+                        }
+                    }
+                    self.upd.insert(id, z);
+                }
+                Meldung::Fertig => {
+                    self.pruefung_laeuft = false;
+                    self.pruefung_fertig(ctx);
+                }
+                Meldung::Hinzugefuegt(Ok((id, quelle, tag))) => {
+                    self.github_laeuft = false;
+                    self.stand.verknuepft.insert(id.clone(), quelle);
+                    self.stand.installiert.insert(id.clone(), tag.clone());
+                    self.stand.speichern(&self.konfig);
+                    self.neu_einlesen();
+                    let name = self.katalog.apps.iter().find(|a| a.id == id).map(|a| a.name.clone()).unwrap_or(id.clone());
+                    self.upd.insert(id, updates::Zustand::Aktuell(tag.clone()));
+                    self.github_status = Some((true, format!("{name} installiert · {}", build_text(&tag))));
+                    self.github_eingabe.clear();
+                }
+                Meldung::Hinzugefuegt(Err(e)) => {
+                    self.github_laeuft = false;
+                    self.github_status = Some((false, e));
+                }
+            }
+        }
+    }
+
+    /// Prüfung fertig: Hat sich die Umgebung erneuert, startet sie neu. Sonst starten die wartenden Apps.
+    fn pruefung_fertig(&mut self, ctx: &egui::Context) {
+        if self.umgebung_neu {
+            protokoll!("Umgebung aktualisiert · starte neu");
+            crate::NEUSTART.store(true, std::sync::atomic::Ordering::SeqCst);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
+        if self.upd.values().any(|z| matches!(z, updates::Zustand::Installiert(_))) {
+            self.neu_einlesen();
+        }
+        for i in 0..self.tabs.len() {
+            if self.tabs[i].zustand == Zustand::Wartet {
+                self.neu_starten(i);
+                self.tabs[i].fokus = self.aktiv == Some(i);
+            }
+        }
+    }
+
+    /// App-Ordner neu lesen und die Einträge offener Tabs auffrischen
+    fn neu_einlesen(&mut self) {
+        self.katalog = katalog::einlesen(&self.ordner, Some(crate::eigene_exe()), &self.stand.verknuepft);
+        self.icons.clear();
+        for t in &mut self.tabs {
+            if let Some(a) = self.katalog.apps.iter().find(|a| a.id == t.app.id) {
+                t.app = a.clone();
+            }
+        }
+    }
+
+    fn github_hinzufuegen(&mut self, ctx: &egui::Context) {
+        self.github_laeuft = true;
+        self.github_status = None;
+        let vorhandene = self.katalog.apps.iter().map(|a| a.exe.clone()).collect();
+        let c = ctx.clone();
+        updates::hinzufuegen(self.github_eingabe.trim().to_string(), self.ordner.clone(), vorhandene, self.einst.token(), self.upd_tx.clone(), move || {
+            c.request_repaint()
+        });
+    }
+
+    /// Kurzer Text zum Update-Stand eines Ziels, für Kachel und Einstellungen
+    fn update_text(&self, id: &str, lang: bool) -> Option<(String, Color32)> {
+        let z = self.upd.get(id)?;
+        Some(match z {
+            updates::Zustand::Pruefe => ("Sucht Update".into(), theme::TEXT_MUTED),
+            updates::Zustand::Aktuell(t) => (if lang { format!("{} · aktuell", build_text(t)) } else { build_text(t) }, theme::TEXT_MUTED),
+            updates::Zustand::Laedt(t) => (format!("Lädt {}", build_text(t)), theme::BLUE),
+            updates::Zustand::Installiert(t) => (format!("{} installiert", build_text(t)), theme::PROGRESS),
+            updates::Zustand::Fehler(e) => (if lang { e.clone() } else { "Update-Fehler".into() }, theme::YELLOW),
+        })
     }
 
     fn akzent_rgb(&self) -> [u8; 3] {
@@ -174,7 +355,7 @@ impl Umgebung {
             Ok(p) => (Some(p), Zustand::Startet, String::new()),
             Err(e) => (None, Zustand::Fehler, e),
         };
-        self.tabs.push(Tab { app, prozess, fenster: None, zustand, hinweis, titel: String::new(), platziert: None, fokus: aktivieren });
+        self.tabs.push(Tab::neu(app, prozess, zustand, hinweis, aktivieren));
         if aktivieren {
             self.aktiv = Some(self.tabs.len() - 1);
         }
@@ -199,6 +380,7 @@ impl Umgebung {
         tab.platziert = None;
         tab.fenster = None;
         tab.fokus = true;
+        tab.update_bereit = false;
         match ergebnis {
             Ok(p) => {
                 tab.prozess = Some(p);
@@ -391,7 +573,7 @@ impl Umgebung {
     fn ausfuehren(&mut self, a: Aktion) {
         match a {
             Aktion::Aktivieren(z) => self.aktivieren(z),
-            Aktion::Oeffnen(app) => self.oeffnen(app, true),
+            Aktion::Oeffnen(app) => self.oeffnen(*app, true),
             Aktion::Schliessen(i) => self.schliessen(i),
             Aktion::NeuStarten(i) => self.neu_starten(i),
         }
@@ -404,7 +586,12 @@ impl Umgebung {
         let ctx = ui.ctx().clone();
         let rect = ui.max_rect();
         ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
-        let rechts = if self.aktiv.is_some() { 110.0 } else { 0.0 };
+        let update_bereit = self.aktiv.is_some_and(|i| self.tabs[i].update_bereit);
+        let rechts = match (self.aktiv.is_some(), update_bereit) {
+            (true, true) => 180.0,
+            (true, false) => 110.0,
+            _ => 0.0,
+        };
         let n = self.tabs.len().max(1) as f32;
         let breite = ((rect.width() - START_BREITE - rechts) / n).clamp(110.0, 230.0);
         ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, theme::BORDER));
@@ -423,7 +610,7 @@ impl Umgebung {
                     monogramm: app.name.chars().next(),
                     aktiv: self.aktiv == Some(i),
                     schliessbar: true,
-                    laedt: tab.zustand == Zustand::Startet,
+                    laedt: matches!(tab.zustand, Zustand::Startet | Zustand::Wartet),
                     gedimmt: !tab.laeuft(),
                 };
                 let (resp, schliessen) = tab_zeichnen(ui, egui::Id::unique(("tab", &app.id)), breite, ansicht, self.akzent);
@@ -437,7 +624,8 @@ impl Umgebung {
         // Aktionen rechts. Keine Menüs oder Tooltips: Sie lägen unter dem Fenster der App.
         if let Some(i) = self.aktiv {
             let r = Rect::from_min_max(pos2(rect.right() - rechts, rect.top()), rect.right_bottom());
-            if leisten_knopf(ui, r.shrink2(vec2(10.0, 5.0)), "Neu starten", self.akzent).clicked() {
+            let (text, farbe) = if update_bereit { ("Update · Neu starten", Some(theme::BLUE)) } else { ("Neu starten", None) };
+            if leisten_knopf(ui, r.shrink2(vec2(10.0, 5.0)), text, self.akzent, farbe).clicked() {
                 aktion = Some(Aktion::NeuStarten(i));
             }
         }
@@ -475,6 +663,30 @@ impl Umgebung {
                 ui.add_space(6.0);
                 ui.label(RichText::new("App-Ordner").small().color(theme::TEXT_SOFT));
             });
+            ui.add_space(8.0);
+            let stand = if self.pruefung_laeuft {
+                Some(("Sucht Updates".to_string(), theme::BLUE, None))
+            } else if self.umgebung_neu {
+                Some(("Startet neu".to_string(), theme::BLUE, None))
+            } else {
+                match self.upd.get(UMGEBUNG) {
+                    Some(updates::Zustand::Aktuell(t)) => Some((format!("{} · aktuell", build_text(t)), theme::TEXT_MUTED, None)),
+                    Some(updates::Zustand::Fehler(e)) => Some(("Update-Prüfung fehlgeschlagen".to_string(), theme::YELLOW, Some(e.clone()))),
+                    _ => None,
+                }
+            };
+            if let Some((text, farbe, hover)) = stand {
+                ui.horizontal(|ui| {
+                    ui.add_space(6.0);
+                    if self.pruefung_laeuft || self.umgebung_neu {
+                        ui.add(egui::Spinner::new().size(11.0).color(farbe));
+                    }
+                    let r = ui.label(RichText::new(text).small().color(farbe));
+                    if let Some(h) = hover {
+                        r.on_hover_text(h);
+                    }
+                });
+            }
         });
     }
 
@@ -489,9 +701,12 @@ impl Umgebung {
                 fenster::ordner_oeffnen(&self.ordner);
             }
             if theme::wide_button(ui, "Neu einlesen", w).clicked() {
-                self.katalog = katalog::einlesen(&self.ordner, std::env::current_exe().ok().as_deref());
-                self.icons.clear();
+                self.neu_einlesen();
                 self.meldung = Some((Instant::now(), format!("{} Apps gefunden", self.katalog.apps.len())));
+            }
+            if theme::wide_button(ui, "Von GitHub hinzufügen", w).clicked() {
+                self.github_offen = !self.github_offen;
+                self.github_status = None;
             }
             if let Some((t, m)) = &self.meldung {
                 if t.elapsed() < Duration::from_secs(4) {
@@ -500,6 +715,27 @@ impl Umgebung {
                 }
             }
         });
+        if self.github_offen {
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                let r = ui.add(egui::TextEdit::singleline(&mut self.github_eingabe).hint_text("besitzer/repo oder GitHub-Link").desired_width(360.0));
+                let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                if self.github_laeuft {
+                    ui.add(egui::Spinner::new().size(16.0).color(theme::BLUE));
+                    ui.label(RichText::new("Lädt aus dem neuesten Release").color(theme::TEXT_MUTED));
+                } else if (theme::action_button(ui, "Installieren", self.akzent).clicked() || enter) && !self.github_eingabe.trim().is_empty() {
+                    self.github_hinzufuegen(ui.ctx());
+                }
+                if let Some((ok, text)) = &self.github_status {
+                    ui.label(RichText::new(text).color(if *ok { theme::PROGRESS } else { theme::YELLOW }));
+                }
+            });
+            ui.label(
+                RichText::new("Lädt die exe aus dem neuesten Release in den App-Ordner. Liegt die App schon dort, wird sie ersetzt und bekommt ab jetzt Updates.")
+                    .small()
+                    .color(theme::TEXT_MUTED),
+            );
+        }
         ui.add_space(16.0);
         if self.katalog.apps.is_empty() {
             ui.label(RichText::new("Keine Apps gefunden").size(15.0).color(theme::TEXT));
@@ -519,6 +755,7 @@ impl Umgebung {
                     for app in reihe {
                         let tab = self.tabs.iter().find(|t| t.app.id == app.id);
                         let status = match tab.map(|t| t.zustand) {
+                            Some(Zustand::Wartet) => ("Wartet auf Updates".to_string(), theme::BLUE),
                             Some(Zustand::Startet) => ("Startet".to_string(), theme::BLUE),
                             Some(Zustand::Eingebettet | Zustand::EigenesFenster) => ("Läuft".to_string(), theme::RUNNING),
                             Some(Zustand::Beendet(Some(c))) if c != 0 => (format!("Abgestürzt · Code {c}"), theme::RED),
@@ -527,8 +764,9 @@ impl Umgebung {
                             None => (app.exe.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(), theme::TEXT_MUTED),
                         };
                         let icon = self.icon(&ctx, app);
-                        if karte(ui, app, icon.as_ref(), breite, &status, self.akzent).clicked() {
-                            aktion = Some(Aktion::Oeffnen(app.clone()));
+                        let update = self.update_text(&app.id, false);
+                        if karte(ui, app, icon.as_ref(), breite, &status, update, self.akzent).clicked() {
+                            aktion = Some(Aktion::Oeffnen(Box::new(app.clone())));
                         }
                     }
                 });
@@ -582,6 +820,48 @@ impl Umgebung {
             ui.checkbox(&mut self.entwurf.tabs_wiederherstellen, "Zuletzt offene Apps wieder öffnen");
             ui.end_row();
         });
+        ui.add_space(18.0);
+        theme::section_title(ui, "Updates", self.akzent);
+        egui::Grid::new("updates").num_columns(2).spacing([24.0, 10.0]).min_col_width(160.0).show(ui, |ui| {
+            ui.label("Beim Start");
+            ui.checkbox(&mut self.entwurf.updates_beim_start, "Einmal auf GitHub nach Updates suchen und sie installieren");
+            ui.end_row();
+            ui.label("GitHub-Token");
+            ui.horizontal(|ui| {
+                ui.add(egui::TextEdit::singleline(&mut self.token_text).password(true).hint_text("nur für private Repos").desired_width(320.0));
+                ui.hyperlink_to("Token erstellen ->", "https://github.com/settings/personal-access-tokens/new");
+            });
+            ui.end_row();
+        });
+        ui.label(
+            RichText::new("Fine-grained Token mit Leserecht auf Contents für die Repos der Umgebung und der Apps. Gespeichert verschlüsselt für deinen Windows-Nutzer.")
+                .small()
+                .color(theme::TEXT_MUTED),
+        );
+        let mut zeilen: Vec<(String, String, (String, Color32))> = Vec::new();
+        if let Some(t) = self.update_text(UMGEBUNG, true) {
+            zeilen.push(("App-Umgebung".into(), updates::repo_aus(env!("CARGO_PKG_REPOSITORY")).unwrap_or_default(), t));
+        }
+        for app in &self.katalog.apps {
+            let repo = app.quelle.as_ref().map(|q| q.repo.clone());
+            let text = match (&repo, self.update_text(&app.id, true)) {
+                (_, Some(t)) => t,
+                (Some(_), None) => ("Beim nächsten Start".into(), theme::TEXT_MUTED),
+                (None, None) => ("Ohne GitHub-Repo".into(), theme::TEXT_MUTED),
+            };
+            zeilen.push((app.name.clone(), repo.unwrap_or_default(), text));
+        }
+        if !zeilen.is_empty() {
+            ui.add_space(8.0);
+            egui::Grid::new("update_stand").num_columns(3).spacing([24.0, 6.0]).min_col_width(160.0).show(ui, |ui| {
+                for (name, repo, (text, farbe)) in zeilen {
+                    ui.label(name);
+                    ui.label(RichText::new(repo).color(theme::TEXT_MUTED));
+                    ui.label(RichText::new(text).color(farbe));
+                    ui.end_row();
+                }
+            });
+        }
         ui.add_space(22.0);
         ui.horizontal(|ui| {
             if theme::action_button(ui, "Speichern", self.akzent).clicked() {
@@ -590,6 +870,7 @@ impl Umgebung {
             ui.add_space(4.0);
             if ui.add_sized([110.0, 32.0], egui::Button::new("Verwerfen")).clicked() {
                 self.entwurf = self.einst.clone();
+                self.token_text = self.einst.token().unwrap_or_default();
                 self.ordner_text = self.einst.app_ordner.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
             }
             if let Some((t, m)) = &self.meldung {
@@ -613,6 +894,9 @@ impl Umgebung {
         neu.app_ordner = (!text.is_empty()).then(|| PathBuf::from(text));
         neu.offene_tabs = self.einst.offene_tabs.clone();
         neu.aktiver_tab = self.einst.aktiver_tab.clone();
+        if self.token_text.trim() != self.einst.token().unwrap_or_default() {
+            neu.token_setzen(&self.token_text);
+        }
         if neu.akzent != self.einst.akzent {
             self.akzent = theme::accent(neu.akzent);
             theme::apply(ctx, self.akzent);
@@ -623,8 +907,7 @@ impl Umgebung {
         if ordner_neu {
             self.ordner = einstellungen::app_ordner(&self.einst);
             einstellungen::ordner_anlegen(&self.ordner);
-            self.katalog = katalog::einlesen(&self.ordner, std::env::current_exe().ok().as_deref());
-            self.icons.clear();
+            self.neu_einlesen();
         }
         let text = match self.einst.speichern(&self.konfig) {
             Ok(()) => "Gespeichert".to_string(),
@@ -644,6 +927,7 @@ impl Umgebung {
             Zustand::Startet if tab.prozess.as_ref().is_some_and(|p| p.gestartet.elapsed() > FENSTER_FRIST) => {
                 ("Kein Fenster gefunden".to_string(), theme::YELLOW)
             }
+            Zustand::Wartet => ("Wartet auf Updates".to_string(), theme::BLUE),
             Zustand::Startet => ("Startet".to_string(), theme::BLUE),
             Zustand::Eingebettet => ("Läuft".to_string(), theme::RUNNING),
             Zustand::EigenesFenster => ("Läuft in eigenem Fenster".to_string(), theme::RUNNING),
@@ -652,7 +936,7 @@ impl Umgebung {
             Zustand::Fehler => ("Start fehlgeschlagen".to_string(), theme::RED),
         };
         ui.horizontal(|ui| {
-            if tab.zustand == Zustand::Startet {
+            if matches!(tab.zustand, Zustand::Startet | Zustand::Wartet) {
                 ui.add(egui::Spinner::new().size(14.0).color(farbe));
             }
             ui.label(RichText::new(text).size(15.0).color(farbe));
@@ -732,6 +1016,7 @@ impl eframe::App for Umgebung {
         while let Ok(b) = self.befehle.try_recv() {
             self.befehl(b);
         }
+        self.updates_verarbeiten(&ctx);
         self.tastatur(&ctx);
         self.aktualisieren();
 
@@ -778,7 +1063,7 @@ impl eframe::App for Umgebung {
         // Die Fläche ist für alle App-Tabs dieselbe, ein Tab-Wechsel in diesem Bild passt also.
         self.fenster_platzieren(&ctx, inhalt.filter(|_| self.aktiv.is_some()));
         self.fenstertitel_setzen(&ctx);
-        if self.tabs.iter().any(|t| t.zustand == Zustand::Startet) {
+        if self.pruefung_laeuft || self.github_laeuft || self.tabs.iter().any(|t| t.zustand == Zustand::Startet) {
             ctx.request_repaint_after(Duration::from_millis(100));
         } else if !self.tabs.is_empty() || !self.schliessend.is_empty() {
             ctx.request_repaint_after(Duration::from_millis(500));
@@ -891,7 +1176,7 @@ fn tab_zeichnen(ui: &mut egui::Ui, id: egui::Id, breite: f32, a: TabAnsicht, akz
 }
 
 /// Menüpunkt der Kopfleiste: 12 px in Text leise, bei Hover Rahmen und Text im Akzent
-fn leisten_knopf(ui: &mut egui::Ui, rect: Rect, text: &str, akzent: Color32) -> egui::Response {
+fn leisten_knopf(ui: &mut egui::Ui, rect: Rect, text: &str, akzent: Color32, farbe: Option<Color32>) -> egui::Response {
     let resp = ui.interact(rect, egui::Id::unique(("leiste", text)), Sense::click());
     let h = ui.ctx().animate_bool_with_time(resp.id, resp.hovered(), theme::EASE);
     let painter = ui.painter();
@@ -902,7 +1187,8 @@ fn leisten_knopf(ui: &mut egui::Ui, rect: Rect, text: &str, akzent: Color32) -> 
         Stroke::new(1.0, theme::BORDER.lerp_to_gamma(akzent, h)),
         StrokeKind::Inside,
     );
-    let farbe = if resp.is_pointer_button_down_on() { theme::TEXT_STRONG } else { theme::TEXT_MUTED.lerp_to_gamma(akzent, h) };
+    let ruhe = farbe.unwrap_or(theme::TEXT_MUTED);
+    let farbe = if resp.is_pointer_button_down_on() { theme::TEXT_STRONG } else { ruhe.lerp_to_gamma(akzent, h) };
     painter.text(rect.center(), Align2::CENTER_CENTER, text, FontId::proportional(12.0), farbe);
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -911,7 +1197,15 @@ fn leisten_knopf(ui: &mut egui::Ui, rect: Rect, text: &str, akzent: Color32) -> 
 }
 
 /// Kachel einer App. Hover: Fläche heller, Rahmen und Name im Akzent.
-fn karte(ui: &mut egui::Ui, app: &AppEintrag, icon: Option<&egui::TextureHandle>, breite: f32, status: &(String, Color32), akzent: Color32) -> egui::Response {
+fn karte(
+    ui: &mut egui::Ui,
+    app: &AppEintrag,
+    icon: Option<&egui::TextureHandle>,
+    breite: f32,
+    status: &(String, Color32),
+    update: Option<(String, Color32)>,
+    akzent: Color32,
+) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(breite, 88.0), Sense::click());
     let h = ui.ctx().animate_bool_with_time(resp.id, resp.hovered(), theme::EASE);
     let painter = ui.painter().clone();
@@ -931,8 +1225,15 @@ fn karte(ui: &mut egui::Ui, app: &AppEintrag, icon: Option<&egui::TextureHandle>
     }
     let x = symbol.right() + 14.0;
     let platz = (rect.right() - 14.0 - x).max(20.0);
+    // Update-Stand oben rechts, klein
+    let mut name_platz = platz;
+    if let Some((text, farbe)) = update {
+        let g = gekuerzt(ui, &text, 11.0, platz * 0.45, farbe);
+        name_platz = (platz - g.size().x - 10.0).max(20.0);
+        painter.galley(pos2(rect.right() - 14.0 - g.size().x, rect.top() + 17.0), g, farbe);
+    }
     let name_farbe = theme::TEXT.lerp_to_gamma(akzent, h);
-    let name = gekuerzt(ui, &app.name, 15.0, platz, name_farbe);
+    let name = gekuerzt(ui, &app.name, 15.0, name_platz, name_farbe);
     painter.galley(pos2(x, rect.top() + 14.0), name, name_farbe);
     if !app.beschreibung.is_empty() {
         let b = gekuerzt(ui, &app.beschreibung, 12.0, platz, theme::TEXT_MUTED);

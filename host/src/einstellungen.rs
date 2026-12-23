@@ -14,11 +14,23 @@ pub struct Einstellungen {
     pub tabs_wiederherstellen: bool,
     pub offene_tabs: Vec<String>,
     pub aktiver_tab: Option<String>,
+    /// Beim Start einmal auf GitHub nach Updates suchen und sie installieren
+    pub updates_beim_start: bool,
+    /// GitHub-Token für private Repos, mit DPAPI für den Windows-Nutzer verschlüsselt, als Hex
+    pub github_token: Option<String>,
 }
 
 impl Default for Einstellungen {
     fn default() -> Self {
-        Einstellungen { akzent: None, app_ordner: None, tabs_wiederherstellen: true, offene_tabs: Vec::new(), aktiver_tab: None }
+        Einstellungen {
+            akzent: None,
+            app_ordner: None,
+            tabs_wiederherstellen: true,
+            offene_tabs: Vec::new(),
+            aktiver_tab: None,
+            updates_beim_start: true,
+            github_token: None,
+        }
     }
 }
 
@@ -33,6 +45,27 @@ pub fn konfig_ordner() -> PathBuf {
 impl Einstellungen {
     pub fn laden(dir: &Path) -> Einstellungen {
         std::fs::read_to_string(dir.join("einstellungen.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+    }
+
+    /// Token im Klartext. `APP_UMGEBUNG_TOKEN` ersetzt ihn, etwa für Tests.
+    pub fn token(&self) -> Option<String> {
+        if let Ok(t) = std::env::var("APP_UMGEBUNG_TOKEN") {
+            return Some(t).filter(|t| !t.trim().is_empty());
+        }
+        let hex = self.github_token.as_deref()?;
+        let bytes: Option<Vec<u8>> = (0..hex.len()).step_by(2).map(|i| hex.get(i..i + 2).and_then(|b| u8::from_str_radix(b, 16).ok())).collect();
+        let klar = crate::fenster::entschuetzen(&bytes?)?;
+        String::from_utf8(klar).ok().filter(|t| !t.trim().is_empty())
+    }
+
+    /// Speichert den Token verschlüsselt. Leer löscht ihn.
+    pub fn token_setzen(&mut self, klar: &str) {
+        let klar = klar.trim();
+        self.github_token = if klar.is_empty() {
+            None
+        } else {
+            crate::fenster::schuetzen(klar.as_bytes()).map(|b| b.iter().map(|x| format!("{x:02x}")).collect())
+        };
     }
 
     pub fn speichern(&self, dir: &Path) -> std::io::Result<()> {
@@ -85,9 +118,18 @@ mod tests {
         assert_eq!(Einstellungen::laden(&d), e);
         // Fehlende Felder aus älteren Versionen bekommen den Standard
         std::fs::write(d.join("einstellungen.json"), "{\"akzent\":[9,9,9]}").unwrap();
-        let alt = Einstellungen::laden(&d);
+        let mut alt = Einstellungen::laden(&d);
         assert_eq!(alt.akzent, Some([9, 9, 9]));
         assert!(alt.tabs_wiederherstellen);
+        assert!(alt.updates_beim_start);
+        // Token hin und zurück, leer löscht ihn
+        if std::env::var("APP_UMGEBUNG_TOKEN").is_err() {
+            alt.token_setzen(" geheim ");
+            assert_ne!(alt.github_token.as_deref(), Some("geheim"));
+            assert_eq!(alt.token().as_deref(), Some("geheim"));
+            alt.token_setzen("");
+            assert_eq!(alt.token(), None);
+        }
         let _ = std::fs::remove_dir_all(&d);
     }
 }

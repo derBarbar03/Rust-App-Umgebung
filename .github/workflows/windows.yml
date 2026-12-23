@@ -8,6 +8,9 @@ on:
 jobs:
   build:
     runs-on: windows-latest
+    # Releases anlegen: Daraus holt die App-Umgebung ihre Updates
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -55,6 +58,30 @@ jobs:
       - name: Einbetten unter Windows testen
         shell: pwsh
         run: ./.github/windows-test.ps1 -Bin target/release -Mesa "$env:RUNNER_TEMP\mesa\x64" -Ausgabe "$env:RUNNER_TEMP\bilder"
+
+      # Gegen das Release des letzten Builds: Umgebung und eine veraltete App müssen sich erneuern
+      - name: Updates unter Windows testen
+        shell: pwsh
+        env:
+          UPDATE_TOKEN: ${{ github.token }}
+          UPDATE_REPO: ${{ github.repository }}
+        run: ./.github/windows-update-test.ps1 -Bin target/release -Mesa "$env:RUNNER_TEMP\mesa\x64"
+
+      - name: Release
+        if: github.event_name == 'push' && github.ref_name == github.event.repository.default_branch
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NOTIZ: ${{ github.event.head_commit.message }}
+        run: |
+          tag="build-${{ github.run_number }}"
+          if gh release view "$tag" > /dev/null 2>&1; then gh release delete "$tag" --cleanup-tag --yes; fi
+          gh release create "$tag" target/release/app-umgebung.exe target/release/vorlage-app.exe \
+            --title "Build ${{ github.run_number }}" --notes "$NOTIZ" --target "$GITHUB_SHA" --latest
+          # Nur die letzten 5 Builds behalten
+          gh release list --limit 100 --json tagName --jq '.[5:][].tagName' | while read -r alt; do
+            gh release delete "$alt" --cleanup-tag --yes
+          done
 
       - uses: actions/upload-artifact@v4
         if: always()

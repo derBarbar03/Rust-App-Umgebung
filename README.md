@@ -1,6 +1,6 @@
 # Rust-App-Umgebung
 
-Ein Programm, das alle Rust-Apps als Tabs in einem Fenster öffnet, ähnlich wie ein Browser. Neue Apps kommen in den App-Ordner und sind beim nächsten Start da, ohne weiteres Zutun. Design: Minimal Dark.
+Ein Programm, das alle Rust-Apps als Tabs in einem Fenster öffnet, ähnlich wie ein Browser. Neue Apps kommen in den App-Ordner und sind beim nächsten Start da, ohne weiteres Zutun. Beim Start holt die Umgebung Updates von GitHub, für sich und für jede App. Design: Minimal Dark.
 
 ```
 ┌ Start │ PC-Check × │ Deal-App (3 ungelesen) × │                 Neu starten ┐
@@ -13,10 +13,34 @@ Ein Programm, das alle Rust-Apps als Tabs in einem Fenster öffnet, ähnlich wie
 
 ## Start
 
-1. Unter **Actions** den letzten Lauf von "Windows" öffnen und das Artefakt **App-Umgebung** laden.
-2. Entpacken und `app-umgebung.exe` starten. Eine Installation ist nicht nötig.
-3. Die exe der Apps in den Ordner `apps` neben `app-umgebung.exe` legen. "Ordner öffnen" auf der Startseite führt direkt hin.
-4. Umgebung neu starten oder auf der Startseite "Neu einlesen" drücken. Jede App ist jetzt eine Kachel, ein Klick öffnet sie als Tab.
+1. Unter **Releases** das neueste Release öffnen und `app-umgebung.exe` laden. Das ist das einzige Mal von Hand.
+2. Die exe in einen eigenen Ordner legen und starten. Eine Installation ist nicht nötig.
+3. Für private Repos in den **Einstellungen** unter Updates ein GitHub-Token eintragen, siehe unten.
+4. Auf der Startseite **Von GitHub hinzufügen** wählen und `derBarbar03/Deal-App` eingeben, dann `derBarbar03/kleinanzeigen-pc-check`. Die Umgebung lädt jede App in den Ordner `apps` und hält sie ab dann aktuell.
+
+Apps lassen sich auch von Hand in den Ordner `apps` legen. "Ordner öffnen" auf der Startseite führt direkt hin, "Neu einlesen" zeigt sie ohne Neustart.
+
+## Updates
+
+Beim Start sucht die Umgebung einmal auf GitHub nach Updates, für sich selbst und für jede App mit Repo. Während sie läuft, sucht sie nicht.
+
+1. Die zuletzt offenen Apps warten kurz, bis die Prüfung fertig ist, und starten dann gleich in der neuen Version.
+2. Hat sich die Umgebung selbst erneuert, startet sie einmal neu, bevor die Apps aufgehen.
+3. Öffnet man eine App, während die Prüfung läuft, und kommt dann ein Update, zeigt ihr Tab "Update · Neu starten".
+
+Die Umgebung nimmt die exe aus dem neuesten Release des Repos, prüft ihre SHA-256-Summe und tauscht sie aus. Eine laufende exe wird dafür nur umbenannt und beim nächsten Start gelöscht. Die Workflows aller drei Repos legen bei jedem Push auf den Standard-Branch ein Release `build-<Nummer>` an und behalten die letzten fünf.
+
+Woher eine App ihre Updates bekommt, in dieser Reihenfolge:
+
+| Quelle | Wann |
+|---|---|
+| `github = "besitzer/repo"` in `app.toml` | Unterordner mit eigener Angabe |
+| Verknüpfung durch "Von GitHub hinzufügen" | gespeichert in `updates.json` |
+| Feld `Repository` in den Versionsinfos der exe | setzt `build.rs` der App aus `repository` in `Cargo.toml` |
+
+**GitHub-Token** für private Repos: auf GitHub unter Settings, Developer settings, **Fine-grained personal access tokens** einen Token anlegen. Repository access: nur die Repos der Umgebung und der Apps. Permissions: **Contents: Read-only**. Den Token in der Umgebung unter Einstellungen, Updates eintragen und speichern. Er liegt mit Windows-DPAPI verschlüsselt in `einstellungen.json`, nur dein Windows-Nutzer kann ihn lesen. Ohne Token gehen Updates nur aus öffentlichen Repos.
+
+Die Prüfung beim Start lässt sich in den Einstellungen abschalten. Was passiert ist, steht in `protokoll.txt`.
 
 ## Apps in den App-Ordner legen
 
@@ -36,6 +60,8 @@ exe = "meine-app.exe"
 args = []
 einbetten = true      # false: App öffnet ihr eigenes Fenster
 icon = "icon.png"
+github = "besitzer/repo"   # Quelle der Updates
+asset = "meine-app.exe"    # Name der exe im Release, wenn er abweicht
 ```
 
 ## Bedienung
@@ -108,7 +134,9 @@ Der Workflow prüft bei jedem Push, dass die SDK-Kopie im Plugin `sdk/umgebung.r
 | `sdk/umgebung.rs` | SDK-Datei für Apps, mit dem Design |
 | `vorlage/` | Beispiel-App mit SDK |
 | `plugin/` | Claude-Code-Plugin |
+| `host/src/updates.rs` | Updates von GitHub: Release abfragen, laden, prüfen, austauschen |
 | `.github/windows-test.ps1` | Test unter echtem Windows: Einbetten, Tab-Wechsel, Beenden |
+| `.github/windows-update-test.ps1` | Test unter echtem Windows: App und Umgebung erneuern sich gegen das letzte Release |
 
 ## Entwickeln
 

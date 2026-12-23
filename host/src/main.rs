@@ -10,14 +10,28 @@ mod katalog;
 mod oberflaeche;
 mod protokoll;
 mod prozess;
+mod updates;
 
 use protokoll::protokoll;
 
 use eframe::egui;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::channel;
 use std::sync::{Arc, OnceLock};
 
+/// Nach einem Update der Umgebung: beim Beenden die neue Version starten
+pub static NEUSTART: AtomicBool = AtomicBool::new(false);
+
+static EIGENE_EXE: OnceLock<PathBuf> = OnceLock::new();
+
+/// Pfad der Umgebung, gemerkt beim Start. Er gilt auch, nachdem ein Update die laufende Datei umbenannt hat.
+pub fn eigene_exe() -> &'static Path {
+    EIGENE_EXE.get_or_init(|| std::env::current_exe().unwrap_or_else(|_| PathBuf::from("app-umgebung.exe")))
+}
+
 fn main() -> eframe::Result {
+    let exe = eigene_exe().to_path_buf();
     protokoll::starten(&einstellungen::konfig_ordner());
     protokoll!("App-Umgebung {} startet", env!("CARGO_PKG_VERSION"));
     fenster::host_vorbereiten();
@@ -68,6 +82,13 @@ fn main() -> eframe::Result {
     );
     if let Err(e) = &ergebnis {
         protokoll!("Fehler: {e}");
+    }
+    if NEUSTART.load(Ordering::SeqCst) {
+        // Die neue Version liegt jetzt unter dem alten Namen. Sie prüft sich nicht gleich noch einmal.
+        match std::process::Command::new(&exe).env("APP_UMGEBUNG_NACH_UPDATE", "1").spawn() {
+            Ok(_) => protokoll!("Neue Version gestartet"),
+            Err(e) => protokoll!("Neue Version startet nicht: {e}"),
+        }
     }
     protokoll!("App-Umgebung beendet");
     ergebnis

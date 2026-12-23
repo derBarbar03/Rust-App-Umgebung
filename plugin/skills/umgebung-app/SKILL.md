@@ -7,6 +7,8 @@ description: Baut Rust-Desktop-Apps so, dass sie in der App-Umgebung des Nutzers
 
 Der Nutzer lässt sich Rust-Apps schreiben und öffnet sie alle in der **App-Umgebung**, Repo `derBarbar03/Rust-App-Umgebung`. Die Umgebung ist ein eigenes Programm mit Tab-Leiste wie ein Browser. Beim Start liest sie ihren App-Ordner `apps\` neben `app-umgebung.exe` ein. Jede `.exe` dort wird eine Kachel, ohne weiteres Zutun. Öffnet der Nutzer eine App, startet die Umgebung sie als eigenen Prozess und setzt ihr Fenster unter Windows als Tab ein. Die App bleibt ein normales Programm und läuft genauso allein.
 
+Beim Start sucht die Umgebung einmal auf GitHub nach Updates, für sich selbst und für jede App. Sie nimmt die exe aus dem neuesten Release des Repos der App und tauscht sie aus. Dafür braucht jede App ein Repo in `Cargo.toml` und einen Workflow, der bei jedem Push Releases anlegt.
+
 Jede App, die du für diesen Nutzer baust, muss beides können: allein laufen und als Tab in der Umgebung. Dazu kommt das Design **Minimal Dark**, der Skill `minimal-dark-design` gilt immer mit.
 
 ## Regeln für jede App
@@ -23,11 +25,12 @@ Jede App, die du für diesen Nutzer baust, muss beides können: allein laufen un
 10. **Daten** im Benutzerordner, etwa `dirs::config_dir()/<App>`, nicht neben der exe.
 11. **Beenden**: Schließt der Nutzer den Tab oder die Umgebung, bekommt die App ein normales Schließen und hat 8 Sekunden für `on_exit`. Danach wird sie beendet. Speichern also zügig oder laufend.
 12. **Weitere Programme** wie ein Server oder ein CLI-Tool dürfen im selben Repo liegen, als Konsolenprogramm. Die Umgebung lädt sie nicht.
+13. **Updates**: `repository = "https://github.com/<besitzer>/<repo>"` in `Cargo.toml`, `build.rs` schreibt es als Feld `Repository` in die exe. Der Workflow legt bei jedem Push auf den Standard-Branch ein Release `build-<Nummer>` mit der exe an, Vorlage `references/windows.yml`. Der Name der exe im Release muss dem Dateinamen gleichen, den der Nutzer im App-Ordner hat. Liegen mehrere exe im Release, wählt `asset` in `app.toml` die richtige.
 
 ## Neue App anlegen
 
 1. `cargo new <name>`, dann aus `references/`: `Cargo.toml` übernehmen und Namen und `description` anpassen, `build.rs` mit `APP_NAME`, `main.rs` als Gerüst, `umgebung.rs` unverändert nach `src/`.
-2. `windows.yml` nach `.github/workflows/`, `meine-app` durch den Paketnamen ersetzen. Der Workflow baut die exe als Artefakt.
+2. `windows.yml` nach `.github/workflows/`, `meine-app` durch den Paketnamen ersetzen. Der Workflow baut die exe und veröffentlicht sie als Release. `repository` in `Cargo.toml` auf das Repo der App setzen.
 3. Gerüst ausbauen: Seiten in `Seite`, Inhalt in den Seitenfunktionen. `APP_NAME` in `main.rs` und `build.rs` gleich halten.
 4. Prüfen wie unten.
 
@@ -37,11 +40,12 @@ Jede App, die du für diesen Nutzer baust, muss beides können: allein laufen un
 2. `eframe::run_native(` durch `umgebung::run_native(` ersetzen. Bei mehreren Aufrufen, etwa einem Rückfall von wgpu auf OpenGL, alle ersetzen.
 3. Hat die App eine `theme.rs` aus `minimal-dark-design`: `mod theme;` durch `use umgebung::theme;` ersetzen und die Datei löschen. Eigene Ergänzungen darin vorher in ein eigenes Modul verschieben. `winreg` fällt weg, wenn es nur für die Akzentfarbe da war. Hat die App noch kein Minimal Dark, Oberfläche nach `minimal-dark-design` umbauen.
 4. Fehlen Versionsinfos in der exe: `build.rs` und `winresource` ergänzen, Regel 5.
-5. Regeln 6 bis 11 durchgehen, Verstöße beheben.
+5. Updates einrichten, Regel 13: `repository` in `Cargo.toml`, Feld `Repository` in `build.rs`, Release-Schritt und `permissions: contents: write` im Workflow.
+6. Regeln 6 bis 11 durchgehen, Verstöße beheben.
 
 ## In die Umgebung bringen
 
-Der Nutzer lädt die exe aus dem Workflow und legt sie in den App-Ordner: direkt als `apps\meine-app.exe` oder mit Zusatzdateien als `apps\Meine App\meine-app.exe`. Beim nächsten Start der Umgebung ist sie da, "Neu einlesen" auf der Startseite geht auch.
+Am einfachsten auf der Startseite der Umgebung mit "Von GitHub hinzufügen" und `besitzer/repo`: Die Umgebung lädt die exe aus dem neuesten Release und hält sie ab dann aktuell. Von Hand geht es auch: exe aus dem Release in den App-Ordner legen, direkt als `apps\meine-app.exe` oder mit Zusatzdateien als `apps\Meine App\meine-app.exe`. Für private Repos braucht die Umgebung in ihren Einstellungen ein GitHub-Token mit Leserecht auf Contents.
 
 Liegen in einem Unterordner mehrere exe, wählt `app.toml` die richtige:
 
@@ -51,6 +55,8 @@ beschreibung = "Was sie tut"  # sonst FileDescription
 exe = "meine-app.exe"
 args = []
 einbetten = true              # false: eigenes Fenster statt Tab
+github = "besitzer/repo"      # Quelle der Updates, sonst Feld Repository der exe
+asset = "meine-app.exe"       # Name im Release, wenn er vom Dateinamen abweicht
 ```
 
 ## Prüfen
@@ -58,8 +64,9 @@ einbetten = true              # false: eigenes Fenster statt Tab
 1. `cargo build` und `cargo test` grün, `cargo clippy` ohne neue Warnungen.
 2. In `main.rs` steht `umgebung::run_native`, kein `eframe::run_native`. `src/umgebung.rs` gleicht `references/umgebung.rs` aufs Byte, Prüfung mit `cmp`.
 3. Kein `show_viewport_`, kein `ViewportCommand` außer `Title`, keine Kürzel aus Regel 8.
-4. `build.rs` setzt `ProductName` und `FileDescription`, `Cargo.toml` hat `description`.
-5. Oberfläche nach der Prüfliste von `minimal-dark-design`, mit Screenshot, wenn die App sich starten lässt.
+4. `build.rs` setzt `ProductName`, `FileDescription` und `Repository`, `Cargo.toml` hat `description` und `repository`.
+5. Der Workflow hat `permissions: contents: write` und den Release-Schritt, die exe im Release heißt wie die exe der App.
+6. Oberfläche nach der Prüfliste von `minimal-dark-design`, mit Screenshot, wenn die App sich starten lässt.
 
 ## SDK aktualisieren
 

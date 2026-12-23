@@ -3,6 +3,8 @@ name = "vorlage-app"
 version = "0.1.0"
 edition = "2021"
 description = "Beispiel für eine App in der App-Umgebung"
+# Quelle der Updates in der App-Umgebung
+repository = "https://github.com/derBarbar03/Rust-App-Umgebung"
 publish = false
 
 [dependencies]

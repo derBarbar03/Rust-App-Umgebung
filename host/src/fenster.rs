@@ -4,6 +4,15 @@
 use crate::katalog::Bild;
 use std::path::Path;
 
+/// Versionsinfos einer exe
+#[derive(Default, Debug)]
+pub struct ExeInfo {
+    pub produkt: Option<String>,
+    pub beschreibung: Option<String>,
+    /// GitHub-Adresse aus dem Feld `Repository`, das build.rs der Apps setzt
+    pub repository: Option<String>,
+}
+
 /// Fenster-Handle als Zahl, damit der Rest des Programms keine Windows-Typen braucht
 pub type Hwnd = isize;
 
@@ -177,17 +186,17 @@ mod win {
         unsafe { SetFocus(h(kind)) };
     }
 
-    /// Produktname und Beschreibung aus den Versionsinfos der exe
-    pub fn exe_info(exe: &Path) -> (Option<String>, Option<String>) {
+    /// Produktname, Beschreibung und Repository aus den Versionsinfos der exe
+    pub fn exe_info(exe: &Path) -> ExeInfo {
         let p = wide_pfad(exe);
         unsafe {
             let groesse = GetFileVersionInfoSizeW(p.as_ptr(), null_mut());
             if groesse == 0 {
-                return (None, None);
+                return ExeInfo::default();
             }
             let mut buf = vec![0u8; groesse as usize];
             if GetFileVersionInfoW(p.as_ptr(), 0, groesse, buf.as_mut_ptr().cast()) == 0 {
-                return (None, None);
+                return ExeInfo::default();
             }
             let mut sprachen: Vec<(u16, u16)> = Vec::new();
             let mut ptr: *mut c_void = null_mut();
@@ -212,8 +221,37 @@ mod win {
                 }
                 None
             };
-            (wert("ProductName"), wert("FileDescription"))
+            ExeInfo { produkt: wert("ProductName"), beschreibung: wert("FileDescription"), repository: wert("Repository") }
         }
+    }
+
+    /// Verschlüsselt Daten für den angemeldeten Windows-Nutzer (DPAPI)
+    pub fn schuetzen(daten: &[u8]) -> Option<Vec<u8>> {
+        dpapi(daten, true)
+    }
+
+    pub fn entschuetzen(daten: &[u8]) -> Option<Vec<u8>> {
+        dpapi(daten, false)
+    }
+
+    fn dpapi(daten: &[u8], verschluesseln: bool) -> Option<Vec<u8>> {
+        use windows_sys::Win32::Foundation::LocalFree;
+        use windows_sys::Win32::Security::Cryptography::{CryptProtectData, CryptUnprotectData, CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN};
+        let ein = CRYPT_INTEGER_BLOB { cbData: daten.len() as u32, pbData: daten.as_ptr() as *mut u8 };
+        let mut aus = CRYPT_INTEGER_BLOB { cbData: 0, pbData: null_mut() };
+        let ok = unsafe {
+            if verschluesseln {
+                CryptProtectData(&ein, null(), null(), null(), null(), CRYPTPROTECT_UI_FORBIDDEN, &mut aus)
+            } else {
+                CryptUnprotectData(&ein, null_mut(), null(), null(), null(), CRYPTPROTECT_UI_FORBIDDEN, &mut aus)
+            }
+        };
+        if ok == 0 || aus.pbData.is_null() {
+            return None;
+        }
+        let v = unsafe { std::slice::from_raw_parts(aus.pbData, aus.cbData as usize).to_vec() };
+        unsafe { LocalFree(aus.pbData.cast()) };
+        Some(v)
     }
 
     /// Programmsymbol der exe in 64 px
@@ -354,8 +392,17 @@ mod andere {
     }
     pub fn fokus_weitergeben(_host: Hwnd, _kind: Hwnd) {}
     pub fn fokus_setzen(_kind: Hwnd) {}
-    pub fn exe_info(_exe: &Path) -> (Option<String>, Option<String>) {
-        (None, None)
+    pub fn exe_info(_exe: &Path) -> ExeInfo {
+        ExeInfo::default()
+    }
+
+    /// Unter Linux nur zum Entwickeln: keine Verschlüsselung
+    pub fn schuetzen(daten: &[u8]) -> Option<Vec<u8>> {
+        Some(daten.to_vec())
+    }
+
+    pub fn entschuetzen(daten: &[u8]) -> Option<Vec<u8>> {
+        Some(daten.to_vec())
     }
     pub fn exe_icon(_exe: &Path) -> Option<Bild> {
         None

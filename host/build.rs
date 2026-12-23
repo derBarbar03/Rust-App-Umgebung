@@ -6,6 +6,8 @@ fn main() {
         res.set_icon("assets/icon.ico");
         res.set("ProductName", "App-Umgebung");
         res.set("FileDescription", "App-Umgebung – Rust-Apps als Tabs");
+        // Quelle für Updates in der App-Umgebung
+        res.set("Repository", env!("CARGO_PKG_REPOSITORY"));
         if !cfg!(windows) {
             res.set_windres_path("x86_64-w64-mingw32-windres");
             res.set_ar_path("x86_64-w64-mingw32-ar");

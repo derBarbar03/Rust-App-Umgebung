@@ -13,9 +13,21 @@ struct Protokoll {
 
 static PROTOKOLL: OnceLock<Mutex<Protokoll>> = OnceLock::new();
 
+/// Beginnt das Protokoll neu. Nach einem Neustart durch ein Update wird angehängt,
+/// damit der Verlauf des Updates erhalten bleibt.
 pub fn starten(dir: &Path) {
     let _ = std::fs::create_dir_all(dir);
-    if let Ok(datei) = std::fs::File::create(dir.join("protokoll.txt")) {
+    let pfad = dir.join("protokoll.txt");
+    let nach_update = std::env::var_os("APP_UMGEBUNG_NACH_UPDATE").is_some();
+    let datei = if nach_update {
+        std::fs::OpenOptions::new().create(true).append(true).open(&pfad)
+    } else {
+        std::fs::File::create(&pfad)
+    };
+    if let Ok(mut datei) = datei {
+        if nach_update {
+            let _ = writeln!(datei, "---- Neustart nach Update");
+        }
         let _ = PROTOKOLL.set(Mutex::new(Protokoll { datei, start: Instant::now() }));
     }
 }

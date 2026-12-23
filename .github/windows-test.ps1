@@ -90,7 +90,7 @@ try {
     }
 
     # 2. Umgebung mit beiden Apps als offene Tabs
-    [IO.File]::WriteAllText("$t\konfig\einstellungen.json", '{"offene_tabs":["vorlage/vorlage-app.exe","fremd/fremde_app.exe"],"aktiver_tab":"vorlage/vorlage-app.exe"}')
+    [IO.File]::WriteAllText("$t\konfig\einstellungen.json", '{"offene_tabs":["vorlage/vorlage-app.exe","fremd/fremde_app.exe"],"aktiver_tab":"vorlage/vorlage-app.exe","updates_beim_start":false}')
     $env:APP_UMGEBUNG_ORDNER = "$t\apps"
     $env:APP_UMGEBUNG_KONFIG = "$t\konfig"
     $host_p = Start-Process "$t\app-umgebung.exe" -PassThru -RedirectStandardError "$t\umgebung-err.txt" -RedirectStandardOutput "$t\umgebung-out.txt"

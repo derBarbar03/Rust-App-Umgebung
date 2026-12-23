@@ -151,7 +151,7 @@ mod tests {
     }
 
     fn app(exe: PathBuf) -> AppEintrag {
-        AppEintrag { id: "x".into(), name: "X".into(), beschreibung: String::new(), exe, args: vec![], einbetten: true, icon: None }
+        AppEintrag { id: "x".into(), name: "X".into(), beschreibung: String::new(), exe, args: vec![], einbetten: true, icon: None, quelle: None }
     }
 
     #[test]

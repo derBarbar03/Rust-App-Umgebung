@@ -1,4 +1,5 @@
-# .github/workflows/windows.yml: baut die exe für die App-Umgebung
+# .github/workflows/windows.yml: baut die exe und veröffentlicht sie als Release.
+# Aus dem neuesten Release holt die App-Umgebung beim Start das Update.
 name: Windows
 
 on:
@@ -9,6 +10,9 @@ on:
 jobs:
   build:
     runs-on: windows-latest
+    # Releases anlegen: Daraus holt die App-Umgebung die Updates
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -21,3 +25,19 @@ jobs:
         with:
           name: meine-app-windows
           path: target/release/meine-app.exe
+
+      - name: Release
+        if: github.event_name == 'push' && github.ref_name == github.event.repository.default_branch
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NOTIZ: ${{ github.event.head_commit.message }}
+        run: |
+          tag="build-${{ github.run_number }}"
+          if gh release view "$tag" > /dev/null 2>&1; then gh release delete "$tag" --cleanup-tag --yes; fi
+          gh release create "$tag" target/release/meine-app.exe \
+            --title "Build ${{ github.run_number }}" --notes "$NOTIZ" --target "$GITHUB_SHA" --latest
+          # Nur die letzten 5 Builds behalten
+          gh release list --limit 100 --json tagName --jq '.[5:][].tagName' | while read -r alt; do
+            gh release delete "$alt" --cleanup-tag --yes
+          done
