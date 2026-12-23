@@ -16,6 +16,8 @@ use std::time::Duration;
 pub const UMGEBUNG: &str = "umgebung";
 /// Dateiname der Umgebung im Release
 pub const UMGEBUNG_EXE: &str = "app-umgebung.exe";
+/// Anfang der Meldung, wenn keine Verbindung zustande kommt
+const NICHT_ERREICHBAR: &str = "GitHub nicht erreichbar";
 
 /// Wo eine App ihre Updates herbekommt
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -122,7 +124,7 @@ impl Client {
         if let Some(t) = &self.token {
             req = req.header("Authorization", format!("Bearer {}", t.trim()));
         }
-        req.call().map_err(|e| format!("GitHub nicht erreichbar · {e}"))
+        req.call().map_err(|e| format!("{NICHT_ERREICHBAR} · {e}"))
     }
 
     /// Neuestes Release eines Repos
@@ -309,17 +311,26 @@ pub enum Meldung {
 pub fn pruefen(ziele: Vec<Ziel>, token: Option<String>, tx: Sender<Meldung>, weck: impl Fn() + Send + 'static) {
     std::thread::spawn(move || {
         let c = Client::neu(token);
+        // Ist GitHub gar nicht erreichbar, etwa ohne Internet, gilt das für alle: nicht auf jede Zeitüberschreitung warten
+        let mut offline: Option<String> = None;
         for z in ziele {
             let melde = |zu: Zustand| {
                 crate::protokoll::schreiben(format!("Update {} · {zu:?}", z.id));
                 let _ = tx.send(Meldung::Ziel(z.id.clone(), zu));
                 weck();
             };
+            if let Some(e) = &offline {
+                melde(Zustand::Fehler(e.clone()));
+                continue;
+            }
             melde(Zustand::Pruefe);
             let exe_name = z.exe.file_name().map(|n| n.to_string_lossy().to_string());
             let r = match c.neuestes(&z.quelle.repo, z.quelle.asset.as_deref(), exe_name.as_deref()) {
                 Ok(r) => r,
                 Err(e) => {
+                    if e.starts_with(NICHT_ERREICHBAR) {
+                        offline = Some(e.clone());
+                    }
                     melde(Zustand::Fehler(e));
                     continue;
                 }
