@@ -77,6 +77,12 @@ asset = "meine-app.exe"    # Name der exe im Release, wenn er abweicht
 
 Die Tastenkürzel gehen auch, wenn eine App den Fokus hat, sofern sie das SDK nutzt.
 
+**Hintergrund**: In den Einstellungen lässt sich die Umgebung beim Anmelden an Windows starten. Mit "Im Infobereich weiterlaufen" versteckt Schließen die Umgebung nur, die Apps arbeiten weiter, etwa die Überwachung in PC-Check. Klick auf das Symbol im Infobereich holt sie zurück, Rechtsklick, Beenden schließt sie wirklich. Mit beidem startet sie beim Anmelden gleich versteckt.
+
+**Nur eine Umgebung**: Ein zweiter Start holt die laufende Umgebung nach vorn, statt alle Apps doppelt zu starten.
+
+**Abstürze**: Stürzt eine App ab, startet die Umgebung sie nach drei Sekunden neu, höchstens dreimal in zehn Minuten. Abschaltbar in den Einstellungen. Fenstergröße und Position merkt sich die Umgebung.
+
 Einstellungen: Akzentfarbe, Windows-Farbe oder eigene, App-Ordner und ob die zuletzt offenen Apps beim Start wieder aufgehen. Gespeichert in `%APPDATA%\Rust-App-Umgebung\einstellungen.json`.
 
 Was beim Starten, Einbetten und Beenden passiert, steht in `%APPDATA%\Rust-App-Umgebung\protokoll.txt`. Die Datei beginnt mit jedem Start neu.

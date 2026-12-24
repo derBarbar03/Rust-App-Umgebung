@@ -3,6 +3,7 @@
 
 use crate::einstellungen::{self, Einstellungen};
 use crate::fenster::{self, Hwnd, Job};
+use crate::infobereich::{self, Infobereich};
 use crate::katalog::{self, AppEintrag, Katalog};
 use crate::protokoll::protokoll;
 use crate::prozess::{Prozess, Start};
@@ -14,6 +15,16 @@ use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
+
+/// Befehl der Umgebung an sich selbst: Fenster zeigen, etwa von einem zweiten Start. Die Befehle der Apps stehen im SDK.
+pub const ZEIGEN: usize = 4;
+/// Befehl: Umgebung wirklich beenden, auch wenn Schließen sie nur versteckt
+pub const BEENDEN: usize = 5;
+/// Pause vor dem Neustart einer abgestürzten App
+const ABSTURZ_PAUSE: Duration = Duration::from_secs(3);
+/// Höchstens so viele automatische Neustarts in `ABSTURZ_FENSTER`
+const ABSTURZ_MAX: usize = 3;
+const ABSTURZ_FENSTER: Duration = Duration::from_secs(600);
 
 /// So lange wartet die Umgebung auf das Fenster einer App, bevor sie einen Hinweis zeigt
 const FENSTER_FRIST: Duration = Duration::from_secs(30);
@@ -55,11 +66,27 @@ struct Tab {
     fokus: bool,
     /// Update installiert, während die App lief: Neustart bringt die neue Version
     update_bereit: bool,
+    /// Zeitpunkte der letzten Abstürze, für die Grenze der automatischen Neustarts
+    abstuerze: Vec<Instant>,
+    /// Geplanter Neustart nach einem Absturz
+    neustart_um: Option<Instant>,
 }
 
 impl Tab {
     fn neu(app: AppEintrag, prozess: Option<Prozess>, zustand: Zustand, hinweis: String, fokus: bool) -> Tab {
-        Tab { app, prozess, fenster: None, zustand, hinweis, titel: String::new(), platziert: None, fokus, update_bereit: false }
+        Tab {
+            app,
+            prozess,
+            fenster: None,
+            zustand,
+            hinweis,
+            titel: String::new(),
+            platziert: None,
+            fokus,
+            update_bereit: false,
+            abstuerze: Vec::new(),
+            neustart_um: None,
+        }
     }
 
     fn anzeigename(&self) -> &str {
@@ -114,10 +141,18 @@ pub struct Umgebung {
     github_eingabe: String,
     github_laeuft: bool,
     github_status: Option<(bool, String)>,
+    // Hintergrund
+    ctx: egui::Context,
+    infobereich: Option<Infobereich>,
+    ib_tx: Sender<infobereich::Ereignis>,
+    ib_rx: Receiver<infobereich::Ereignis>,
+    versteckt: bool,
+    /// Wirklich beenden, nicht im Infobereich verstecken
+    beenden: bool,
 }
 
 impl Umgebung {
-    pub fn neu(cc: &eframe::CreationContext<'_>, befehle: Receiver<usize>) -> Umgebung {
+    pub fn neu(cc: &eframe::CreationContext<'_>, befehle: Receiver<usize>, versteckt: bool) -> Umgebung {
         let konfig = einstellungen::konfig_ordner();
         let einst = Einstellungen::laden(&konfig);
         let ordner = einstellungen::app_ordner(&einst);
@@ -130,6 +165,7 @@ impl Umgebung {
         let stand = updates::Stand::laden(&konfig);
         let katalog = katalog::einlesen(&ordner, Some(crate::eigene_exe()), &stand.verknuepft);
         let (upd_tx, upd_rx) = channel();
+        let (ib_tx, ib_rx) = channel();
         let akzent = theme::accent(einst.akzent);
         theme::install_fonts(&cc.egui_ctx);
         theme::apply(&cc.egui_ctx, akzent);
@@ -164,7 +200,19 @@ impl Umgebung {
             github_eingabe: String::new(),
             github_laeuft: false,
             github_status: None,
+            ctx: cc.egui_ctx.clone(),
+            infobereich: None,
+            ib_tx,
+            ib_rx,
+            versteckt,
+            beenden: false,
         };
+        // Für einen zweiten Start: wohin er den Befehl zum Zeigen schickt
+        if let Some(h) = u.host {
+            let _ = std::fs::write(u.konfig.join("fenster.txt"), h.to_string());
+        }
+        u.infobereich_einrichten();
+        u.autostart_abgleichen();
         protokoll!("App-Ordner {} · {} Apps · Fenster {:?} · Job {}", u.ordner.display(), u.katalog.apps.len(), u.host, u.job.is_some());
         for h in &u.katalog.hinweise {
             protokoll!("Nicht geladen: {h}");
@@ -279,6 +327,7 @@ impl Umgebung {
         if self.umgebung_neu {
             protokoll!("Umgebung aktualisiert · starte neu");
             crate::NEUSTART.store(true, std::sync::atomic::Ordering::SeqCst);
+            self.beenden = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             return;
         }
@@ -361,6 +410,74 @@ impl Umgebung {
         }
     }
 
+    // ---------------------------------------------------------------- Hintergrund
+
+    /// Symbol im Infobereich an- oder abschalten, je nach Einstellung
+    fn infobereich_einrichten(&mut self) {
+        if self.einst.infobereich && self.infobereich.is_none() {
+            match Infobereich::neu(self.ib_tx.clone(), self.ctx.clone()) {
+                Ok(i) => self.infobereich = Some(i),
+                Err(e) => protokoll!("Infobereich nicht verfügbar: {e}"),
+            }
+        } else if !self.einst.infobereich {
+            self.infobereich = None;
+        }
+    }
+
+    /// Eintrag für den Start mit Windows an die Einstellung und den Ort der exe anpassen
+    fn autostart_abgleichen(&mut self) {
+        let befehl = format!("\"{}\" {}", crate::eigene_exe().display(), crate::AUTOSTART_ARG);
+        let ist = fenster::autostart_befehl();
+        let soll = self.einst.mit_windows_starten.then_some(befehl.clone());
+        if ist == soll || (!cfg!(windows) && !self.einst.mit_windows_starten) {
+            return;
+        }
+        match fenster::autostart_setzen(self.einst.mit_windows_starten, &befehl) {
+            Ok(()) => protokoll!("Start mit Windows {}", if self.einst.mit_windows_starten { "eingetragen" } else { "entfernt" }),
+            Err(e) => {
+                protokoll!("Start mit Windows: {e}");
+                self.meldung = Some((Instant::now(), e));
+            }
+        }
+    }
+
+    fn zeigen(&mut self) {
+        self.versteckt = false;
+        self.ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+        self.ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        self.ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        if let Some(i) = self.aktiv {
+            self.tabs[i].fokus = true;
+        }
+    }
+
+    fn verstecken(&mut self) {
+        protokoll!("Versteckt im Infobereich");
+        self.versteckt = true;
+        self.ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+    }
+
+    fn beenden_jetzt(&mut self) {
+        self.beenden = true;
+        self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+
+    /// Abgestürzte Apps nach einer Pause neu starten
+    fn neustarts_ausfuehren(&mut self) {
+        let jetzt = Instant::now();
+        for i in 0..self.tabs.len() {
+            if self.tabs[i].neustart_um.is_some_and(|t| t <= jetzt) {
+                self.tabs[i].neustart_um = None;
+                protokoll!("{} wird nach Absturz neu gestartet", self.tabs[i].app.name);
+                let fokus = self.aktiv == Some(i);
+                let abstuerze = std::mem::take(&mut self.tabs[i].abstuerze);
+                self.neu_starten(i);
+                self.tabs[i].abstuerze = abstuerze;
+                self.tabs[i].fokus = fokus;
+            }
+        }
+    }
+
     fn aktivieren(&mut self, ziel: Option<usize>) {
         self.aktiv = ziel.filter(|i| *i < self.tabs.len());
         if let Some(i) = self.aktiv {
@@ -381,6 +498,7 @@ impl Umgebung {
         tab.fenster = None;
         tab.fokus = true;
         tab.update_bereit = false;
+        tab.neustart_um = None;
         match ergebnis {
             Ok(p) => {
                 tab.prozess = Some(p);
@@ -426,6 +544,8 @@ impl Umgebung {
                 self.aktivieren(ziel.checked_sub(1));
             }
             befehl::START => self.aktiv = None,
+            ZEIGEN => self.zeigen(),
+            BEENDEN => self.beenden_jetzt(),
             x if (befehl::TAB + 1..=befehl::TAB + 9).contains(&x) && n > 0 => {
                 let k = x - befehl::TAB;
                 self.aktivieren(Some(if k == 9 { n - 1 } else { (k - 1).min(n - 1) }));
@@ -466,6 +586,7 @@ impl Umgebung {
             self.titel_zeit = Instant::now();
         }
         let host = self.host.filter(|_| fenster::EINBETTEN);
+        let neu_starten = self.einst.abstuerze_neu_starten;
         for tab in &mut self.tabs {
             let Some(p) = &mut tab.prozess else { continue };
             if let Some(code) = p.beendet() {
@@ -474,6 +595,17 @@ impl Umgebung {
                     tab.zustand = Zustand::Beendet(code);
                     tab.fenster = None;
                     tab.titel.clear();
+                    // Absturz: nach einer Pause neu starten, aber nicht endlos
+                    if code != Some(0) && neu_starten {
+                        let jetzt = Instant::now();
+                        tab.abstuerze.retain(|t| jetzt.duration_since(*t) < ABSTURZ_FENSTER);
+                        tab.abstuerze.push(jetzt);
+                        if tab.abstuerze.len() <= ABSTURZ_MAX {
+                            tab.neustart_um = Some(jetzt + ABSTURZ_PAUSE);
+                        } else {
+                            tab.hinweis = format!("{ABSTURZ_MAX}-mal abgestürzt in zehn Minuten · kein automatischer Neustart mehr");
+                        }
+                    }
                 }
                 continue;
             }
@@ -819,7 +951,25 @@ impl Umgebung {
             ui.label("Beim Start");
             ui.checkbox(&mut self.entwurf.tabs_wiederherstellen, "Zuletzt offene Apps wieder öffnen");
             ui.end_row();
+            ui.label("Abstürze");
+            ui.checkbox(&mut self.entwurf.abstuerze_neu_starten, "Abgestürzte Apps neu starten, höchstens dreimal in zehn Minuten");
+            ui.end_row();
         });
+        ui.add_space(18.0);
+        theme::section_title(ui, "Hintergrund", self.akzent);
+        egui::Grid::new("hintergrund").num_columns(2).spacing([24.0, 10.0]).min_col_width(160.0).show(ui, |ui| {
+            ui.label("Windows");
+            ui.checkbox(&mut self.entwurf.mit_windows_starten, "Beim Anmelden starten");
+            ui.end_row();
+            ui.label("Schließen");
+            ui.checkbox(&mut self.entwurf.infobereich, "Im Infobereich weiterlaufen, die Apps arbeiten weiter");
+            ui.end_row();
+        });
+        ui.label(
+            RichText::new("Mit beidem startet die Umgebung beim Anmelden versteckt im Infobereich. Beenden über Rechtsklick auf das Symbol.")
+                .small()
+                .color(theme::TEXT_MUTED),
+        );
         ui.add_space(18.0);
         theme::section_title(ui, "Updates", self.akzent);
         egui::Grid::new("updates").num_columns(2).spacing([24.0, 10.0]).min_col_width(160.0).show(ui, |ui| {
@@ -904,6 +1054,8 @@ impl Umgebung {
         let ordner_neu = neu.app_ordner != self.einst.app_ordner;
         self.einst = neu;
         self.entwurf = self.einst.clone();
+        self.infobereich_einrichten();
+        self.autostart_abgleichen();
         if ordner_neu {
             self.ordner = einstellungen::app_ordner(&self.einst);
             einstellungen::ordner_anlegen(&self.ordner);
@@ -931,7 +1083,10 @@ impl Umgebung {
             Zustand::Startet => ("Startet".to_string(), theme::BLUE),
             Zustand::Eingebettet => ("Läuft".to_string(), theme::RUNNING),
             Zustand::EigenesFenster => ("Läuft in eigenem Fenster".to_string(), theme::RUNNING),
-            Zustand::Beendet(Some(c)) if c != 0 => (format!("Abgestürzt · Code {c}"), theme::RED),
+            Zustand::Beendet(Some(c)) if c != 0 => match tab.neustart_um {
+                Some(t) => (format!("Abgestürzt · Code {c} · startet in {} s neu", t.saturating_duration_since(Instant::now()).as_secs() + 1), theme::YELLOW),
+                None => (format!("Abgestürzt · Code {c}"), theme::RED),
+            },
             Zustand::Beendet(_) => ("Beendet".to_string(), theme::TEXT_MUTED),
             Zustand::Fehler => ("Start fehlgeschlagen".to_string(), theme::RED),
         };
@@ -1007,18 +1162,45 @@ impl Umgebung {
 }
 
 impl eframe::App for Umgebung {
+    /// Läuft vor jedem Bild und auch, wenn das Fenster im Infobereich versteckt ist:
+    /// Befehle, Updates, Prozesse und Neustarts. Gezeichnet wird hier nichts.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        while let Ok(b) = self.befehle.try_recv() {
+            self.befehl(b);
+        }
+        while let Ok(e) = self.ib_rx.try_recv() {
+            match e {
+                infobereich::Ereignis::Zeigen => self.zeigen(),
+                infobereich::Ereignis::Beenden => self.beenden_jetzt(),
+            }
+        }
+        self.updates_verarbeiten(ctx);
+        self.aktualisieren();
+        self.neustarts_ausfuehren();
+        if self.pruefung_laeuft || self.github_laeuft || self.tabs.iter().any(|t| t.zustand == Zustand::Startet) {
+            ctx.request_repaint_after(Duration::from_millis(100));
+        } else if self.tabs.iter().any(|t| t.neustart_um.is_some()) {
+            ctx.request_repaint_after(Duration::from_millis(250));
+        } else if !self.tabs.is_empty() || !self.schliessend.is_empty() {
+            ctx.request_repaint_after(Duration::from_millis(500));
+        } else if self.versteckt {
+            // Versteckt und ohne Apps: selten nachsehen, Klicks im Infobereich wecken sowieso auf
+            ctx.request_repaint_after(Duration::from_secs(2));
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.bilder += 1;
         if self.bilder == 1 {
             protokoll!("Erstes Bild");
         }
-        while let Ok(b) = self.befehle.try_recv() {
-            self.befehl(b);
+        // Schließen versteckt die Umgebung, wenn der Infobereich an ist
+        if ctx.input(|i| i.viewport().close_requested()) && self.infobereich.is_some() && !self.beenden {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.verstecken();
         }
-        self.updates_verarbeiten(&ctx);
         self.tastatur(&ctx);
-        self.aktualisieren();
 
         let mut aktion = None;
         let leiste = egui::Frame::new().fill(theme::BAR);
@@ -1063,11 +1245,6 @@ impl eframe::App for Umgebung {
         // Die Fläche ist für alle App-Tabs dieselbe, ein Tab-Wechsel in diesem Bild passt also.
         self.fenster_platzieren(&ctx, inhalt.filter(|_| self.aktiv.is_some()));
         self.fenstertitel_setzen(&ctx);
-        if self.pruefung_laeuft || self.github_laeuft || self.tabs.iter().any(|t| t.zustand == Zustand::Startet) {
-            ctx.request_repaint_after(Duration::from_millis(100));
-        } else if !self.tabs.is_empty() || !self.schliessend.is_empty() {
-            ctx.request_repaint_after(Duration::from_millis(500));
-        }
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {

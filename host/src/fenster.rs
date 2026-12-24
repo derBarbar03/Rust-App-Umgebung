@@ -16,6 +16,25 @@ pub struct ExeInfo {
 /// Fenster-Handle als Zahl, damit der Rest des Programms keine Windows-Typen braucht
 pub type Hwnd = isize;
 
+/// Ergebnis der Prüfung auf eine schon laufende Umgebung
+#[derive(PartialEq, Debug)]
+pub enum Instanz {
+    Erste,
+    /// Es läuft schon eine Umgebung mit denselben Einstellungen
+    Zweite,
+}
+
+/// Name der Sperre für eine Umgebung. Der Ordner der Einstellungen gehört dazu, damit Tests mit
+/// eigenem Ordner nebeneinander laufen. FNV-1a, damit alte und neue Versionen denselben Namen bilden.
+pub fn sperr_name(konfig: &Path) -> String {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in konfig.to_string_lossy().to_lowercase().bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    format!("Local\\RustAppUmgebung-{h:016x}")
+}
+
 #[cfg(windows)]
 pub use win::*;
 
@@ -364,6 +383,82 @@ mod win {
     pub fn ordner_oeffnen(p: &Path) {
         let _ = std::process::Command::new("explorer").arg(p).spawn();
     }
+
+    /// Sperre für eine einzige Umgebung. `warten`: nach einem Update auf das Ende der alten Version warten.
+    /// Die Sperre bleibt bis zum Ende des Prozesses bestehen.
+    pub fn instanz_pruefen(name: &str, warten: bool) -> Instanz {
+        use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS, WAIT_ABANDONED, WAIT_OBJECT_0};
+        use windows_sys::Win32::System::Threading::{CreateMutexW, WaitForSingleObject};
+        let n = wide(name);
+        unsafe {
+            let h = CreateMutexW(null(), 1, n.as_ptr());
+            if h.is_null() {
+                return Instanz::Erste;
+            }
+            if GetLastError() != ERROR_ALREADY_EXISTS {
+                return Instanz::Erste;
+            }
+            if warten {
+                let r = WaitForSingleObject(h, 20_000);
+                if r == WAIT_OBJECT_0 || r == WAIT_ABANDONED {
+                    return Instanz::Erste;
+                }
+            }
+            Instanz::Zweite
+        }
+    }
+
+    /// Holt die laufende Umgebung nach vorn: Sie darf in den Vordergrund und bekommt den Befehl dazu.
+    pub fn andere_zeigen(host: Hwnd, befehl: usize) -> bool {
+        unsafe {
+            if IsWindow(h(host)) == 0 {
+                return false;
+            }
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(h(host), &mut pid);
+            AllowSetForegroundWindow(pid);
+            PostMessageW(h(host), befehl_nachricht(), befehl, 0) != 0
+        }
+    }
+
+    const RUN: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+    const RUN_NAME: &str = "App-Umgebung";
+
+    /// Eintrag zum Start mit Windows setzen oder entfernen
+    pub fn autostart_setzen(an: bool, befehl: &str) -> Result<(), String> {
+        use windows_sys::Win32::System::Registry::{RegDeleteKeyValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ};
+        let (k, n) = (wide(RUN), wide(RUN_NAME));
+        let r = unsafe {
+            if an {
+                let wert = wide(befehl);
+                RegSetKeyValueW(HKEY_CURRENT_USER, k.as_ptr(), n.as_ptr(), REG_SZ, wert.as_ptr().cast(), (wert.len() * 2) as u32)
+            } else {
+                match RegDeleteKeyValueW(HKEY_CURRENT_USER, k.as_ptr(), n.as_ptr()) {
+                    2 => 0, // gab es nicht
+                    r => r,
+                }
+            }
+        };
+        if r == 0 {
+            Ok(())
+        } else {
+            Err(format!("Registry-Fehler {r}"))
+        }
+    }
+
+    /// Befehl, mit dem Windows die Umgebung beim Anmelden startet, falls eingetragen
+    pub fn autostart_befehl() -> Option<String> {
+        use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_SZ};
+        let (k, n) = (wide(RUN), wide(RUN_NAME));
+        let mut buf = vec![0u16; 1024];
+        let mut len = (buf.len() * 2) as u32;
+        let r = unsafe { RegGetValueW(HKEY_CURRENT_USER, k.as_ptr(), n.as_ptr(), RRF_RT_REG_SZ, null_mut(), buf.as_mut_ptr().cast(), &mut len) };
+        if r != 0 {
+            return None;
+        }
+        let zeichen = (len as usize / 2).saturating_sub(1).min(buf.len());
+        Some(String::from_utf16_lossy(&buf[..zeichen]))
+    }
 }
 
 #[cfg(not(windows))]
@@ -424,5 +519,34 @@ mod andere {
 
     pub fn ordner_oeffnen(p: &Path) {
         let _ = std::process::Command::new("xdg-open").arg(p).spawn();
+    }
+
+    pub fn instanz_pruefen(_name: &str, _warten: bool) -> Instanz {
+        Instanz::Erste
+    }
+    pub fn andere_zeigen(_host: Hwnd, _befehl: usize) -> bool {
+        false
+    }
+    pub fn autostart_setzen(_an: bool, _befehl: &str) -> Result<(), String> {
+        Err("Start mit Windows gibt es nur unter Windows".into())
+    }
+    pub fn autostart_befehl() -> Option<String> {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sperr_name_bleibt_gleich() {
+        // Alte und neue Version müssen denselben Namen bilden, sonst wartet ein Update nicht auf die alte
+        let a = sperr_name(Path::new("C:\\Users\\X\\AppData\\Roaming\\Rust-App-Umgebung"));
+        let b = sperr_name(Path::new("c:\\users\\x\\appdata\\roaming\\rust-app-umgebung"));
+        assert_eq!(a, b);
+        assert!(a.starts_with("Local\\RustAppUmgebung-"));
+        assert_ne!(a, sperr_name(Path::new("D:\\anders")));
+        assert_eq!(sperr_name(Path::new("")), "Local\\RustAppUmgebung-cbf29ce484222325");
     }
 }

@@ -18,6 +18,12 @@ pub struct Einstellungen {
     pub updates_beim_start: bool,
     /// GitHub-Token für private Repos, mit DPAPI für den Windows-Nutzer verschlüsselt, als Hex
     pub github_token: Option<String>,
+    /// Beim Anmelden an Windows starten
+    pub mit_windows_starten: bool,
+    /// Schließen versteckt die Umgebung im Infobereich, die Apps laufen weiter
+    pub infobereich: bool,
+    /// Abgestürzte Apps nach kurzer Pause neu starten, höchstens dreimal in zehn Minuten
+    pub abstuerze_neu_starten: bool,
 }
 
 impl Default for Einstellungen {
@@ -30,6 +36,9 @@ impl Default for Einstellungen {
             aktiver_tab: None,
             updates_beim_start: true,
             github_token: None,
+            mit_windows_starten: false,
+            infobereich: false,
+            abstuerze_neu_starten: true,
         }
     }
 }

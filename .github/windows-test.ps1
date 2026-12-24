@@ -20,6 +20,7 @@ public static class W {
     [DllImport("user32.dll")] public static extern uint RegisterWindowMessage(string s);
     [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, UIntPtr w, IntPtr l);
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int InternalGetWindowText(IntPtr h, System.Text.StringBuilder s, int n);
     public static string Titel(IntPtr h) { var s = new System.Text.StringBuilder(512); InternalGetWindowText(h, s, 512); return s.ToString(); }
     [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
@@ -90,7 +91,7 @@ try {
     }
 
     # 2. Umgebung mit beiden Apps als offene Tabs
-    [IO.File]::WriteAllText("$t\konfig\einstellungen.json", '{"offene_tabs":["vorlage/vorlage-app.exe","fremd/fremde_app.exe"],"aktiver_tab":"vorlage/vorlage-app.exe","updates_beim_start":false}')
+    [IO.File]::WriteAllText("$t\konfig\einstellungen.json", '{"offene_tabs":["vorlage/vorlage-app.exe","fremd/fremde_app.exe"],"aktiver_tab":"vorlage/vorlage-app.exe","updates_beim_start":false,"infobereich":true}')
     $env:APP_UMGEBUNG_ORDNER = "$t\apps"
     $env:APP_UMGEBUNG_KONFIG = "$t\konfig"
     $host_p = Start-Process "$t\app-umgebung.exe" -PassThru -RedirectStandardError "$t\umgebung-err.txt" -RedirectStandardOutput "$t\umgebung-out.txt"
@@ -132,6 +133,7 @@ try {
         }
     }
 
+    $nachricht = [W]::RegisterWindowMessage("RustAppUmgebung.Befehl")
     if ($kinder.Count -eq 2) {
         $h = Rechteck $hwnd
         $v = Rechteck $kinder["vorlage-app"]
@@ -140,7 +142,6 @@ try {
         Pruefe ($f.Right -le $h.Left) "Inaktiver Tab liegt außer Sicht · $($f.Left),$($f.Top)"
 
         # Strg+Tab aus einer App: dieselbe Nachricht, die das SDK schickt
-        $nachricht = [W]::RegisterWindowMessage("RustAppUmgebung.Befehl")
         [void][W]::PostMessage($hwnd, $nachricht, [UIntPtr]1, [IntPtr]::Zero)
         Start-Sleep -Seconds 3
         Bild "2-fremd"
@@ -159,12 +160,29 @@ try {
         Start-Sleep -Seconds 1
     }
 
-    # 3. Schließen: Umgebung beendet die Apps sanft und merkt sich die offenen Tabs
+    # 3. Nur eine Umgebung, Infobereich: Schließen versteckt, ein zweiter Start holt sie zurück
+    $zweit = Start-Process "$t\app-umgebung.exe" -PassThru
+    Pruefe ($zweit.WaitForExit(10000)) "Zweiter Start endet sofort"
+    $host_p.Refresh()
+    Pruefe (-not $host_p.HasExited) "Erste Umgebung läuft weiter"
+    [void][W]::PostMessage($hwnd, 0x0010, [UIntPtr]0, [IntPtr]::Zero)
+    Start-Sleep -Seconds 2
+    $host_p.Refresh()
+    Pruefe ((-not $host_p.HasExited) -and -not [W]::IsWindowVisible($hwnd)) "Schließen versteckt die Umgebung im Infobereich"
+    Pruefe (@(Get-Process vorlage-app, fremde_app -ErrorAction SilentlyContinue).Count -eq 2) "Apps laufen im Hintergrund weiter"
+    Bild "4-versteckt"
+    $zweit = Start-Process "$t\app-umgebung.exe" -PassThru
+    [void]$zweit.WaitForExit(10000)
+    Start-Sleep -Seconds 2
+    Pruefe ([W]::IsWindowVisible($hwnd)) "Zweiter Start holt die Umgebung zurück"
+    Bild "5-zurueck"
+
+    # 4. Beenden: Umgebung beendet die Apps sanft und merkt sich die offenen Tabs
     $apps = @(Get-Process vorlage-app, fremde_app -ErrorAction SilentlyContinue)
     # Handle jetzt öffnen, sonst gibt es nach dem Ende keinen Exit-Code
     foreach ($p in $apps) { $null = $p.Handle }
     $namen = @{}; foreach ($p in $apps) { $namen[$p.Id] = $p.ProcessName }
-    [void][W]::PostMessage($hwnd, 0x0010, [UIntPtr]0, [IntPtr]::Zero)
+    [void][W]::PostMessage($hwnd, $nachricht, [UIntPtr]5, [IntPtr]::Zero)
     $ende = $host_p.WaitForExit(20000)
     Pruefe $ende "Umgebung beendet sich"
     if (-not $ende) { Melde "Prozesse beim Schließen" (Prozesse) }
@@ -181,7 +199,9 @@ catch {
 }
 finally {
     foreach ($n in @("app-umgebung", "vorlage-app", "fremde_app")) { Get-Process $n -ErrorAction SilentlyContinue | Stop-Process -Force }
-    Melde "Protokoll der Umgebung" (Get-Content "$t\konfig\protokoll.txt" -Raw -ErrorAction SilentlyContinue)
+    $proto = Get-Content "$t\konfig\protokoll.txt" -Raw -ErrorAction SilentlyContinue
+    if ($proto) { Pruefe (-not ($proto -match "Infobereich nicht verfügbar")) "Symbol im Infobereich angelegt" }
+    Melde "Protokoll der Umgebung" $proto
     $err = Get-Content "$t\umgebung-err.txt" -Raw -ErrorAction SilentlyContinue
     if ($err) { Melde "Umgebung stderr" $err }
     Melde "Ergebnis" ($bericht -join "`n")
