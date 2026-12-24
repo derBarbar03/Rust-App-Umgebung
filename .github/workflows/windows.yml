@@ -30,6 +30,9 @@ jobs:
         run: cargo test --locked --workspace
 
       - name: Release-Build
+        # Die Build-Nummer steht in der Umgebung unter Einstellungen, Info
+        env:
+          APP_UMGEBUNG_BUILD: ${{ github.run_number }}
         run: cargo build --release --locked --workspace --bins --examples
 
       - name: Paket

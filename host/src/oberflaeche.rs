@@ -1289,6 +1289,22 @@ impl Umgebung {
                 }
             });
         }
+        ui.add_space(18.0);
+        theme::section_title(ui, "Info", self.akzent);
+        ui.horizontal(|ui| {
+            let build = option_env!("APP_UMGEBUNG_BUILD").map(|n| format!("Build {n}")).unwrap_or_else(|| "eigener Build".into());
+            ui.label(format!("App-Umgebung {} · {build}", env!("CARGO_PKG_VERSION")));
+            ui.add_space(12.0);
+            if ui.button("Protokoll öffnen").on_hover_text("Was beim Starten, Einbetten und bei Updates passiert ist").clicked() {
+                fenster::ordner_oeffnen(&self.konfig.join("protokoll.txt"));
+            }
+            if ui.button("Einstellungsordner").clicked() {
+                fenster::ordner_oeffnen(&self.konfig);
+            }
+            if let Some(repo) = updates::repo_aus(env!("CARGO_PKG_REPOSITORY")) {
+                ui.hyperlink_to("Releases auf GitHub ->", format!("https://github.com/{repo}/releases"));
+            }
+        });
         ui.add_space(22.0);
         ui.horizontal(|ui| {
             if theme::action_button(ui, "Speichern", self.akzent).clicked() {
@@ -1738,4 +1754,16 @@ fn gekuerzt(ui: &egui::Ui, text: &str, groesse: f32, breite: f32, farbe: Color32
 fn speicher_text(b: u64) -> String {
     let mb = b as f64 / 1_048_576.0;
     if mb >= 1024.0 { format!("{:.1} GB", mb / 1024.0).replace('.', ",") } else { format!("{mb:.0} MB") }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::speicher_text;
+
+    #[test]
+    fn speicher_kurz() {
+        assert_eq!(speicher_text(85 * 1_048_576), "85 MB");
+        assert_eq!(speicher_text(1_288_490_189), "1,2 GB");
+        assert_eq!(speicher_text(0), "0 MB");
+    }
 }
