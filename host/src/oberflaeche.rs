@@ -365,6 +365,50 @@ impl Umgebung {
         }
     }
 
+    /// Auf die Startseite gezogene exe in den App-Ordner kopieren und gleich einlesen
+    fn dateien_ablegen(&mut self, ctx: &egui::Context) {
+        let (schwebend, abgelegt) = ctx.input(|i| (!i.raw.hovered_files.is_empty(), i.raw.dropped_files.clone()));
+        if schwebend {
+            let flaeche = ctx.content_rect();
+            let maler = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("ablegen")));
+            maler.rect_filled(flaeche, 0.0, Color32::from_black_alpha(200));
+            maler.rect_stroke(flaeche.shrink(12.0), theme::RADIUS, Stroke::new(1.0, self.akzent), egui::StrokeKind::Inside);
+            maler.text(flaeche.center(), egui::Align2::CENTER_CENTER, "exe hier ablegen, um sie als App hinzuzufügen", egui::FontId::proportional(18.0), theme::TEXT);
+        }
+        if abgelegt.is_empty() {
+            return;
+        }
+        einstellungen::ordner_anlegen(&self.ordner);
+        let mut neu = Vec::new();
+        let mut fehler = Vec::new();
+        for d in abgelegt {
+            let pfad = d.path().to_path_buf();
+            let name = pfad.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            if !name.to_lowercase().ends_with(".exe") {
+                fehler.push(format!("{name}: keine exe"));
+                continue;
+            }
+            let ziel = self.ordner.join(&name);
+            if ziel.exists() {
+                fehler.push(format!("{name} liegt schon im Ordner"));
+            } else if let Err(e) = std::fs::copy(&pfad, &ziel) {
+                fehler.push(format!("{name}: {e}"));
+            } else {
+                protokoll!("{name} in den App-Ordner kopiert");
+                neu.push(name);
+            }
+        }
+        if !neu.is_empty() {
+            self.neu_einlesen();
+        }
+        let text = [if neu.is_empty() { String::new() } else { format!("Hinzugefügt · {}", neu.join(", ")) }, fehler.join(" · ")]
+            .into_iter()
+            .filter(|t| !t.is_empty())
+            .collect::<Vec<_>>()
+            .join(" · ");
+        self.meldung = Some((Instant::now(), text));
+    }
+
     fn github_hinzufuegen(&mut self, ctx: &egui::Context) {
         self.github_laeuft = true;
         self.github_status = None;
@@ -798,7 +842,7 @@ impl Umgebung {
                     gedimmt: !tab.laeuft(),
                 };
                 let (resp, schliessen) = tab_zeichnen(ui, egui::Id::unique(("tab", &app.id)), breite, ansicht, self.akzent);
-                if schliessen {
+                if schliessen || resp.middle_clicked() {
                     aktion = Some(Aktion::Schliessen(i));
                 } else if resp.clicked() {
                     aktion = Some(Aktion::Aktivieren(Some(i)));
@@ -1390,6 +1434,9 @@ impl eframe::App for Umgebung {
                     }
                 });
             }
+        }
+        if self.aktiv.is_none() {
+            self.dateien_ablegen(&ctx);
         }
         if let Some(a) = aktion {
             self.ausfuehren(a);
