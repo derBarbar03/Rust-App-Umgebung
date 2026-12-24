@@ -76,6 +76,7 @@ asset = "meine-app.exe"    # Name der exe im Release, wenn er abweicht
 | App schließen | × am Tab oder mittlere Maustaste |
 | App neu starten | "Neu starten" rechts in der Leiste |
 | Tabs umsortieren | Tab mit der Maus nach links oder rechts ziehen, die Reihenfolge bleibt beim nächsten Start |
+| App im Explorer zeigen oder entfernen | Rechtsklick auf die Kachel. Entfernen legt die exe oder ihren Ordner nach Rückfrage in den Papierkorb, die Daten der App bleiben |
 | Abgestürzte App | Der Tab zeigt Code und letzte Ausgabe, "Neu starten" startet sie wieder |
 
 Die Tastenkürzel gehen auch, wenn eine App den Fokus hat, sofern sie das SDK nutzt.

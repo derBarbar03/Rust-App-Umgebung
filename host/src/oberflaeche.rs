@@ -143,6 +143,8 @@ pub struct Umgebung {
     github_eingabe: String,
     github_laeuft: bool,
     github_status: Option<(bool, String)>,
+    /// App, die nach Rückfrage in den Papierkorb soll
+    entfernen_frage: Option<AppEintrag>,
     // Hintergrund
     ctx: egui::Context,
     infobereich: Option<Infobereich>,
@@ -202,6 +204,7 @@ impl Umgebung {
             github_eingabe: String::new(),
             github_laeuft: false,
             github_status: None,
+            entfernen_frage: None,
             ctx: cc.egui_ctx.clone(),
             infobereich: None,
             ib_tx,
@@ -896,6 +899,47 @@ impl Umgebung {
                     .color(theme::TEXT_MUTED),
             );
         }
+        if let Some(app) = self.entfernen_frage.clone() {
+            ui.add_space(14.0);
+            let laeuft = self.tabs.iter().any(|t| t.app.id == app.id && t.prozess.is_some() && t.laeuft());
+            egui::Frame::new().fill(theme::CARD).stroke(Stroke::new(1.0, theme::RED)).corner_radius(theme::RADIUS).inner_margin(12).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                let ziel = if app.id.contains('/') { app.exe.parent().map(|p| p.to_path_buf()) } else { Some(app.exe.clone()) };
+                ui.horizontal(|ui| {
+                    if laeuft {
+                        ui.label(RichText::new(format!("{} läuft noch · erst den Tab schließen", app.name)).color(theme::YELLOW));
+                    } else {
+                        ui.label(format!("{} in den Papierkorb legen?", app.name));
+                        if let Some(z) = &ziel {
+                            ui.label(RichText::new(z.display().to_string()).small().color(theme::TEXT_MUTED));
+                        }
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("Abbrechen").clicked() {
+                            self.entfernen_frage = None;
+                        }
+                        if !laeuft && theme::action_button(ui, "Entfernen", theme::RED).clicked() {
+                            self.entfernen_frage = None;
+                            let ergebnis = ziel.ok_or_else(|| "Kein Pfad".to_string()).and_then(|z| fenster::papierkorb(&z));
+                            match ergebnis {
+                                Ok(()) => {
+                                    protokoll!("{} in den Papierkorb gelegt", app.name);
+                                    self.tabs.retain(|t| t.app.id != app.id);
+                                    self.aktiv = None;
+                                    self.stand.verknuepft.remove(&app.id);
+                                    self.stand.installiert.remove(&app.id);
+                                    self.stand.neu.retain(|n| n.id != app.id);
+                                    self.stand.speichern(&self.konfig);
+                                    self.neu_einlesen();
+                                    self.meldung = Some((Instant::now(), format!("{} entfernt · im Papierkorb", app.name)));
+                                }
+                                Err(e) => self.meldung = Some((Instant::now(), e)),
+                            }
+                        }
+                    });
+                });
+            });
+        }
         if !self.stand.neu.is_empty() {
             ui.add_space(14.0);
             let mut weg = false;
@@ -959,9 +1003,24 @@ impl Umgebung {
                         };
                         let icon = self.icon(&ctx, app);
                         let update = self.update_text(&app.id, false);
-                        if karte(ui, app, icon.as_ref(), breite, &status, update, self.akzent).clicked() {
+                        let r = karte(ui, app, icon.as_ref(), breite, &status, update, self.akzent);
+                        if r.clicked() {
                             aktion = Some(Aktion::Oeffnen(Box::new(app.clone())));
                         }
+                        r.context_menu(|ui| {
+                            if ui.button("Öffnen").clicked() {
+                                aktion = Some(Aktion::Oeffnen(Box::new(app.clone())));
+                                ui.close();
+                            }
+                            if ui.button("Im Ordner zeigen").clicked() {
+                                fenster::im_ordner_zeigen(&app.exe);
+                                ui.close();
+                            }
+                            if ui.button("Entfernen").clicked() {
+                                self.entfernen_frage = Some(app.clone());
+                                ui.close();
+                            }
+                        });
                     }
                 });
                 ui.add_space(abstand - ui.spacing().item_spacing.y);

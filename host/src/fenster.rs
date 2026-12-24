@@ -384,6 +384,30 @@ mod win {
         let _ = std::process::Command::new("explorer").arg(p).spawn();
     }
 
+    /// Explorer öffnen und die Datei darin markieren
+    pub fn im_ordner_zeigen(p: &Path) {
+        use std::os::windows::process::CommandExt;
+        let _ = std::process::Command::new("explorer").raw_arg(format!("/select,\"{}\"", p.display())).spawn();
+    }
+
+    /// Datei oder Ordner in den Papierkorb legen, wiederherstellbar
+    pub fn papierkorb(p: &Path) -> Result<(), String> {
+        use windows_sys::Win32::UI::Shell::{SHFileOperationW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FO_DELETE, SHFILEOPSTRUCTW};
+        // pFrom endet mit zwei Nullen
+        let mut von: Vec<u16> = p.as_os_str().encode_wide().collect();
+        von.extend([0, 0]);
+        let mut op: SHFILEOPSTRUCTW = unsafe { std::mem::zeroed() };
+        op.wFunc = FO_DELETE;
+        op.pFrom = von.as_ptr();
+        op.fFlags = (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI) as u16;
+        let r = unsafe { SHFileOperationW(&mut op) };
+        if r == 0 && op.fAnyOperationsAborted == 0 {
+            Ok(())
+        } else {
+            Err(format!("Papierkorb-Fehler {r}"))
+        }
+    }
+
     /// Sperre für eine einzige Umgebung. `warten`: nach einem Update auf das Ende der alten Version warten.
     /// Die Sperre bleibt bis zum Ende des Prozesses bestehen.
     pub fn instanz_pruefen(name: &str, warten: bool) -> Instanz {
@@ -521,6 +545,16 @@ mod andere {
         let _ = std::process::Command::new("xdg-open").arg(p).spawn();
     }
 
+    pub fn im_ordner_zeigen(p: &Path) {
+        if let Some(d) = p.parent() {
+            ordner_oeffnen(d);
+        }
+    }
+
+    pub fn papierkorb(_p: &Path) -> Result<(), String> {
+        Err("Den Papierkorb gibt es hier nur unter Windows".into())
+    }
+
     pub fn instanz_pruefen(_name: &str, _warten: bool) -> Instanz {
         Instanz::Erste
     }
@@ -538,6 +572,21 @@ mod andere {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Unter Windows: Datei und Ordner landen im Papierkorb
+    #[cfg(windows)]
+    #[test]
+    fn in_den_papierkorb() {
+        let d = std::env::temp_dir().join(format!("app-umgebung-papierkorb-{}", std::process::id()));
+        std::fs::create_dir_all(d.join("App")).unwrap();
+        std::fs::write(d.join("App").join("app.exe"), "x").unwrap();
+        std::fs::write(d.join("einzeln.exe"), "x").unwrap();
+        papierkorb(&d.join("einzeln.exe")).unwrap();
+        papierkorb(&d.join("App")).unwrap();
+        assert!(!d.join("einzeln.exe").exists());
+        assert!(!d.join("App").exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     #[test]
     fn sperr_name_bleibt_gleich() {
