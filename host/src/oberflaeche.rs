@@ -1159,10 +1159,19 @@ impl Umgebung {
                             Some(Zustand::Wartet) => ("Wartet auf Updates".to_string(), theme::BLUE),
                             Some(Zustand::Startet) => ("Startet".to_string(), theme::BLUE),
                             Some(Zustand::Eingebettet) if tab.is_some_and(|t| t.haengt) => ("Reagiert nicht".to_string(), theme::YELLOW),
-                            Some(Zustand::Eingebettet | Zustand::EigenesFenster) => match tab.and_then(|t| t.speicher) {
-                                Some(b) => (format!("Läuft · {}", speicher_text(b)), theme::RUNNING),
-                                None => ("Läuft".to_string(), theme::RUNNING),
-                            },
+                            Some(Zustand::Eingebettet | Zustand::EigenesFenster) => {
+                                // Was die App im Titel meldet, etwa "3 ungelesen", dazu ihr Arbeitsspeicher
+                                let mut teile = vec!["Läuft".to_string()];
+                                if let Some(t) = tab {
+                                    if let Some(rest) = titel_zusatz(&t.titel, &app.name) {
+                                        teile.push(rest);
+                                    }
+                                    if let Some(b) = t.speicher {
+                                        teile.push(speicher_text(b));
+                                    }
+                                }
+                                (teile.join(" · "), theme::RUNNING)
+                            }
                             Some(Zustand::Beendet(Some(c))) if c != 0 => (format!("Abgestürzt · Code {c}"), theme::RED),
                             Some(Zustand::Beendet(_)) => ("Beendet".to_string(), theme::TEXT_MUTED),
                             Some(Zustand::Fehler) => ("Start fehlgeschlagen".to_string(), theme::RED),
@@ -1764,6 +1773,12 @@ fn gekuerzt(ui: &egui::Ui, text: &str, groesse: f32, breite: f32, farbe: Color32
     ui.fonts_mut(|f| f.layout_job(job))
 }
 
+/// Was eine App hinter ihrem Namen in den Titel schreibt: "Deal-App · 3 ungelesen" ergibt "3 ungelesen"
+fn titel_zusatz(titel: &str, name: &str) -> Option<String> {
+    let rest = titel.strip_prefix(name)?.trim_start_matches([' ', '·', '-', '–', '(', ':']).trim_end_matches(')').trim();
+    (!rest.is_empty()).then(|| rest.to_string())
+}
+
 /// Arbeitsspeicher kurz: "85 MB", "1,2 GB"
 fn speicher_text(b: u64) -> String {
     let mb = b as f64 / 1_048_576.0;
@@ -1772,7 +1787,15 @@ fn speicher_text(b: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::speicher_text;
+    use super::{speicher_text, titel_zusatz};
+
+    #[test]
+    fn zusatz_aus_dem_titel() {
+        assert_eq!(titel_zusatz("Deal-App · 3 ungelesen", "Deal-App").as_deref(), Some("3 ungelesen"));
+        assert_eq!(titel_zusatz("Deal-App (3 ungelesen)", "Deal-App").as_deref(), Some("3 ungelesen"));
+        assert_eq!(titel_zusatz("Deal-App", "Deal-App"), None);
+        assert_eq!(titel_zusatz("Vorlage", "Vorlage-App"), None);
+    }
 
     #[test]
     fn speicher_kurz() {
