@@ -74,6 +74,8 @@ struct Tab {
     neustart_um: Option<Instant>,
     /// Belegter Arbeitsspeicher, nur für die Startseite gelesen
     speicher: Option<u64>,
+    /// Das Fenster der App reagiert nicht mehr
+    haengt: bool,
 }
 
 impl Tab {
@@ -90,6 +92,7 @@ impl Tab {
             update_bereit: false,
             abstuerze: Vec::new(),
             speicher: None,
+            haengt: false,
             neustart_um: None,
         }
     }
@@ -786,6 +789,11 @@ impl Umgebung {
                 if startseite {
                     tab.speicher = p.speicher();
                 }
+                let haengt = tab.fenster.is_some_and(fenster::haengt);
+                if haengt != tab.haengt {
+                    protokoll!("{} {}", tab.app.name, if haengt { "reagiert nicht" } else { "reagiert wieder" });
+                    tab.haengt = haengt;
+                }
             }
         }
     }
@@ -886,7 +894,7 @@ impl Umgebung {
         let mut gezogen: Option<(usize, Rect)> = None;
         let mut rechtecke: Vec<Rect> = Vec::new();
         ui.horizontal(|ui| {
-            let start = TabAnsicht { text: "Start", icon: None, monogramm: None, aktiv: self.aktiv.is_none(), schliessbar: false, laedt: false, gedimmt: false };
+            let start = TabAnsicht { text: "Start", icon: None, monogramm: None, aktiv: self.aktiv.is_none(), schliessbar: false, laedt: false, gedimmt: false, warnung: false };
             if tab_zeichnen(ui, egui::Id::unique("tab-start"), START_BREITE, start, self.akzent).0.clicked() {
                 aktion = Some(Aktion::Aktivieren(None));
             }
@@ -894,8 +902,10 @@ impl Umgebung {
                 let app = self.tabs[i].app.clone();
                 let icon = self.icon(&ctx, &app);
                 let tab = &self.tabs[i];
+                let text = if tab.haengt { format!("{} · reagiert nicht", tab.app.name) } else { tab.anzeigename().to_string() };
                 let ansicht = TabAnsicht {
-                    text: tab.anzeigename(),
+                    text: &text,
+                    warnung: tab.haengt,
                     icon: icon.as_ref(),
                     monogramm: app.name.chars().next(),
                     aktiv: self.aktiv == Some(i),
@@ -1134,6 +1144,7 @@ impl Umgebung {
                         let status = match tab.map(|t| t.zustand) {
                             Some(Zustand::Wartet) => ("Wartet auf Updates".to_string(), theme::BLUE),
                             Some(Zustand::Startet) => ("Startet".to_string(), theme::BLUE),
+                            Some(Zustand::Eingebettet) if tab.is_some_and(|t| t.haengt) => ("Reagiert nicht".to_string(), theme::YELLOW),
                             Some(Zustand::Eingebettet | Zustand::EigenesFenster) => match tab.and_then(|t| t.speicher) {
                                 Some(b) => (format!("Läuft · {}", speicher_text(b)), theme::RUNNING),
                                 None => ("Läuft".to_string(), theme::RUNNING),
@@ -1559,6 +1570,8 @@ struct TabAnsicht<'a> {
     schliessbar: bool,
     laedt: bool,
     gedimmt: bool,
+    /// Text in Gelb, etwa wenn die App nicht reagiert
+    warnung: bool,
 }
 
 /// Ein Tab der Kopfleiste. Aktiv: Text im Akzent und Akzentlinie unten. Hover: Text im Akzent.
@@ -1575,7 +1588,9 @@ fn tab_zeichnen(ui: &mut egui::Ui, id: egui::Id, breite: f32, a: TabAnsicht, akz
     if a.aktiv {
         painter.rect_filled(Rect::from_min_max(pos2(rect.left(), rect.bottom() - 2.0), rect.right_bottom()), 0.0, akzent);
     }
-    let farbe = if resp.is_pointer_button_down_on() && !a.aktiv {
+    let farbe = if a.warnung {
+        theme::YELLOW
+    } else if resp.is_pointer_button_down_on() && !a.aktiv {
         theme::TEXT_STRONG
     } else if a.aktiv {
         akzent

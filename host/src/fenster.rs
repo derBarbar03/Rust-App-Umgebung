@@ -195,6 +195,11 @@ mod win {
         String::from_utf16_lossy(&buf[..len.clamp(0, buf.len() as i32) as usize])
     }
 
+    /// Reagiert das Fenster seit einigen Sekunden nicht mehr auf Nachrichten? Fragt nur Windows, hängt also nie selbst.
+    pub fn haengt(kind: Hwnd) -> bool {
+        unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsHungAppWindow(h(kind)) != 0 }
+    }
+
     /// Tastaturfokus an die App, wenn ihn gerade die Umgebung selbst hat.
     /// Windows gibt beim Aktivieren der Umgebung den Fokus an deren Fenster, die App soll ihn haben.
     pub fn fokus_weitergeben(host: Hwnd, kind: Hwnd) {
@@ -577,6 +582,9 @@ mod andere {
         Instanz::Erste
     }
     pub fn kuerzel_setzen(_host: Hwnd, _an: bool) -> bool {
+        false
+    }
+    pub fn haengt(_kind: Hwnd) -> bool {
         false
     }
     pub fn im_vordergrund(_host: Hwnd) -> bool {
