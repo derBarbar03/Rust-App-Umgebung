@@ -1106,9 +1106,23 @@ impl Umgebung {
                     } else {
                         self.katalog.apps.iter().find(|a| a.id == n.id).map(|a| a.name.clone()).unwrap_or(n.id.clone())
                     };
+                    let repo = if n.id == UMGEBUNG {
+                        updates::repo_aus(env!("CARGO_PKG_REPOSITORY"))
+                    } else {
+                        self.katalog.apps.iter().find(|a| a.id == n.id).and_then(|a| a.quelle.as_ref().map(|q| q.repo.clone()))
+                    };
                     let erste = n.notiz.lines().next().unwrap_or("").trim();
                     ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new(format!("{name} · {}", build_text(&n.tag))).color(theme::TEXT));
+                        let kopf = format!("{name} · {}", build_text(&n.tag));
+                        // Mit Repo führt der Name zum Release auf GitHub
+                        match &repo {
+                            Some(r) => {
+                                ui.hyperlink_to(RichText::new(kopf).color(theme::TEXT), format!("https://github.com/{r}/releases/tag/{}", n.tag));
+                            }
+                            None => {
+                                ui.label(RichText::new(kopf).color(theme::TEXT));
+                            }
+                        }
                         if !erste.is_empty() {
                             let r = ui.label(RichText::new(erste).color(theme::TEXT_MUTED));
                             if n.notiz.lines().count() > 1 {
