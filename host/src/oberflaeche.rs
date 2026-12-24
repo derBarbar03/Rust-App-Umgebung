@@ -903,7 +903,13 @@ impl Umgebung {
 
     fn ausfuehren(&mut self, a: Aktion) {
         match a {
-            Aktion::Aktivieren(z) => self.aktivieren(z),
+            Aktion::Aktivieren(z) => {
+                self.aktivieren(z);
+                // Klick auf den Tab einer gelösten App holt auch ihr Fenster nach vorn
+                if let Some((Zustand::EigenesFenster, Some(f))) = self.aktiv.map(|i| (self.tabs[i].zustand, self.tabs[i].fenster)) {
+                    fenster::nach_vorn(f);
+                }
+            }
             Aktion::Loesen(i) => self.loesen(i),
             Aktion::Einbetten(i) => self.zurueck_einbetten(i),
             Aktion::Verschieben(von, nach) => {
