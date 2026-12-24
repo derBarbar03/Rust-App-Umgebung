@@ -108,7 +108,8 @@ fn main() -> eframe::Result {
     }
     if NEUSTART.load(Ordering::SeqCst) {
         // Die neue Version liegt jetzt unter dem alten Namen. Sie prüft sich nicht gleich noch einmal.
-        match std::process::Command::new(&exe).env("APP_UMGEBUNG_NACH_UPDATE", "1").spawn() {
+        // Mit denselben Argumenten, damit ein Start mit Windows versteckt bleibt
+        match std::process::Command::new(&exe).args(std::env::args().skip(1)).env("APP_UMGEBUNG_NACH_UPDATE", "1").spawn() {
             Ok(_) => protokoll!("Neue Version gestartet"),
             Err(e) => protokoll!("Neue Version startet nicht: {e}"),
         }
