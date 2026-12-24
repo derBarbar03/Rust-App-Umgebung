@@ -154,6 +154,8 @@ pub struct Umgebung {
     entfernen_frage: Option<AppEintrag>,
     /// Systemweites Tastenkürzel ist registriert
     kuerzel_an: bool,
+    /// Zuletzt gesetzter Text am Symbol im Infobereich
+    ib_text: String,
     // Hintergrund
     ctx: egui::Context,
     infobereich: Option<Infobereich>,
@@ -216,6 +218,7 @@ impl Umgebung {
             github_status: None,
             entfernen_frage: None,
             kuerzel_an: false,
+            ib_text: String::new(),
             ctx: cc.egui_ctx.clone(),
             infobereich: None,
             ib_tx,
@@ -481,11 +484,30 @@ impl Umgebung {
     fn infobereich_einrichten(&mut self) {
         if self.einst.infobereich && self.infobereich.is_none() {
             match Infobereich::neu(self.ib_tx.clone(), self.ctx.clone()) {
-                Ok(i) => self.infobereich = Some(i),
+                Ok(i) => {
+                    self.infobereich = Some(i);
+                    self.ib_text.clear();
+                }
                 Err(e) => protokoll!("Infobereich nicht verfügbar: {e}"),
             }
         } else if !self.einst.infobereich {
             self.infobereich = None;
+        }
+    }
+
+    /// Am Symbol im Infobereich stehen die Titel der Apps, etwa "Deal-App · 3 ungelesen"
+    fn infobereich_text(&mut self) {
+        let Some(ib) = &self.infobereich else { return };
+        let mut text = String::from("App-Umgebung");
+        for t in &self.tabs {
+            if !t.titel.is_empty() && t.titel != t.app.name {
+                text.push('\n');
+                text.push_str(&t.titel);
+            }
+        }
+        if text != self.ib_text {
+            ib.hinweis(&text);
+            self.ib_text = text;
         }
     }
 
@@ -1421,6 +1443,7 @@ impl eframe::App for Umgebung {
         }
         self.updates_verarbeiten(ctx);
         self.aktualisieren();
+        self.infobereich_text();
         self.neustarts_ausfuehren();
         if self.pruefung_laeuft || self.github_laeuft || self.tabs.iter().any(|t| t.zustand == Zustand::Startet) {
             ctx.request_repaint_after(Duration::from_millis(100));

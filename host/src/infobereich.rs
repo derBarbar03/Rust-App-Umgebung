@@ -15,7 +15,7 @@ pub enum Ereignis {
 
 #[cfg(windows)]
 pub struct Infobereich {
-    _symbol: tray_icon::TrayIcon,
+    symbol: tray_icon::TrayIcon,
 }
 
 #[cfg(windows)]
@@ -66,7 +66,16 @@ impl Infobereich {
                 melde(&tx, Ereignis::Beenden);
             }
         }));
-        Ok(Infobereich { _symbol: symbol })
+        Ok(Infobereich { symbol })
+    }
+}
+
+#[cfg(windows)]
+impl Infobereich {
+    /// Text beim Darüberfahren. Windows zeigt höchstens 127 Zeichen.
+    pub fn hinweis(&self, text: &str) {
+        let kurz: String = text.chars().take(127).collect();
+        let _ = self.symbol.set_tooltip(Some(kurz));
     }
 }
 
@@ -86,4 +95,5 @@ impl Infobereich {
     pub fn neu(_tx: Sender<Ereignis>, _ctx: egui::Context) -> Result<Infobereich, String> {
         Err("Den Infobereich gibt es nur unter Windows".into())
     }
+    pub fn hinweis(&self, _text: &str) {}
 }

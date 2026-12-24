@@ -83,7 +83,7 @@ asset = "meine-app.exe"    # Name der exe im Release, wenn er abweicht
 
 Die Tastenkürzel gehen auch, wenn eine App den Fokus hat, sofern sie das SDK nutzt.
 
-**Hintergrund**: In den Einstellungen lässt sich die Umgebung beim Anmelden an Windows starten. Mit "Im Infobereich weiterlaufen" versteckt Schließen die Umgebung nur, die Apps arbeiten weiter, etwa die Überwachung in PC-Check. Klick auf das Symbol im Infobereich holt sie zurück, Rechtsklick, Beenden schließt sie wirklich. Mit beidem startet sie beim Anmelden gleich versteckt. Mit dem Tastenkürzel an holt **Strg+Alt+Leertaste** die Umgebung von überall nach vorn, ist sie schon vorn, verschwindet sie wieder. Das Kürzel gilt systemweit, deshalb ist es erst nach dem Einschalten aktiv.
+**Hintergrund**: In den Einstellungen lässt sich die Umgebung beim Anmelden an Windows starten. Mit "Im Infobereich weiterlaufen" versteckt Schließen die Umgebung nur, die Apps arbeiten weiter, etwa die Überwachung in PC-Check. Klick auf das Symbol im Infobereich holt sie zurück, Rechtsklick, Beenden schließt sie wirklich. Beim Darüberfahren zeigt das Symbol die Titel der Apps, etwa "Deal-App · 3 ungelesen". Mit beidem startet sie beim Anmelden gleich versteckt. Mit dem Tastenkürzel an holt **Strg+Alt+Leertaste** die Umgebung von überall nach vorn, ist sie schon vorn, verschwindet sie wieder. Das Kürzel gilt systemweit, deshalb ist es erst nach dem Einschalten aktiv.
 
 Auf den Kacheln laufender Apps steht ihr Arbeitsspeicher, wie im Task-Manager.
 
