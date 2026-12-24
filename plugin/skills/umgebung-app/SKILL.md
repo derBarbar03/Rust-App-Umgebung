@@ -20,7 +20,7 @@ Jede App, die du für diesen Nutzer baust, muss beides können: allein laufen un
 5. **Name und Beschreibung** stehen auf der Kachel. Sie kommen aus der exe: `build.rs` aus `references/build.rs` schreibt `ProductName` und `FileDescription` hinein, Beschreibung aus `description` in `Cargo.toml`. Symbol als `assets/icon.ico`, wenn vorhanden. Dafür `winresource` als Build-Abhängigkeit.
 6. **Ein Fenster.** Keine weiteren nativen Fenster mit `show_viewport_deferred` oder `show_viewport_immediate`, die Umgebung bettet nur das Hauptfenster ein. Dialoge als `egui::Window` mit `theme::dialog_frame` oder als Seite.
 7. **Fenster nicht selbst steuern.** Keine `ViewportCommand` für Minimieren, Maximieren, Vollbild, Position, Größe, Dekoration oder "immer oben". Den Fenstertitel darf die App setzen, etwa `"Deal-App (3 ungelesen)"`: Er erscheint im Tab.
-8. **Tastenkürzel** Strg+Tab, Strg+Umschalt+Tab, Strg+T und Strg+1 bis 9 gehören der Umgebung, das SDK leitet sie weiter. Nicht selbst belegen.
+8. **Tastenkürzel** Strg+Tab, Strg+Umschalt+Tab, Strg+T, Strg+Umschalt+T, Strg+W und Strg+1 bis 9 gehören der Umgebung, das SDK leitet sie weiter. Nicht selbst belegen.
 9. **Arbeit im Hintergrund**, also Abrufe, Überwachung, Benachrichtigungen, in einem eigenen Thread. Die Oberfläche meldet sich mit `ctx.request_repaint()`. Inaktive Tabs laufen weiter.
 10. **Daten** im Benutzerordner, etwa `dirs::config_dir()/<App>`, nicht neben der exe.
 11. **Beenden**: Schließt der Nutzer den Tab oder die Umgebung, bekommt die App ein normales Schließen und hat 8 Sekunden für `on_exit`. Danach wird sie beendet. Speichern also zügig oder laufend.

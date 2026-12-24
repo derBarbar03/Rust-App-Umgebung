@@ -73,6 +73,7 @@ asset = "meine-app.exe"    # Name der exe im Release, wenn er abweicht
 | App öffnen | Kachel auf der Startseite. Ist sie schon offen, springt die Umgebung zu ihrem Tab |
 | Tab wechseln | Klick, Strg+Tab, Strg+Umschalt+Tab, Strg+1 bis 9 |
 | Startseite | Tab "Start" oder Strg+T |
+| Tab schließen, wieder öffnen | × am Tab oder Strg+W, Strg+Umschalt+T holt den zuletzt geschlossenen an seine Stelle zurück |
 | App schließen | × am Tab oder mittlere Maustaste |
 | App neu starten | "Neu starten" rechts in der Leiste |
 | Tabs umsortieren | Tab mit der Maus nach links oder rechts ziehen, die Reihenfolge bleibt beim nächsten Start |

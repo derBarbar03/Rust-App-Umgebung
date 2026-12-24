@@ -127,6 +127,8 @@ pub struct Umgebung {
     befehle: Receiver<usize>,
     icons: HashMap<String, egui::TextureHandle>,
     schliessend: Vec<JoinHandle<()>>,
+    /// Zuletzt geschlossene Tabs mit ihrer Stelle, für Strg+Umschalt+T
+    geschlossen: Vec<(AppEintrag, usize)>,
     titel_zeit: Instant,
     fenstertitel: String,
     meldung: Option<(Instant, String)>,
@@ -190,6 +192,7 @@ impl Umgebung {
             befehle,
             icons: HashMap::new(),
             schliessend: Vec::new(),
+            geschlossen: Vec::new(),
             titel_zeit: Instant::now(),
             fenstertitel: String::new(),
             meldung: None,
@@ -524,6 +527,10 @@ impl Umgebung {
     fn schliessen(&mut self, i: usize) {
         let tab = self.tabs.remove(i);
         protokoll!("{} wird geschlossen", tab.app.name);
+        self.geschlossen.push((tab.app.clone(), i));
+        if self.geschlossen.len() > 10 {
+            self.geschlossen.remove(0);
+        }
         if let Some(p) = tab.prozess {
             self.schliessend.push(p.schliessen(tab.fenster, SCHLIESS_FRIST));
         }
@@ -553,6 +560,12 @@ impl Umgebung {
                 self.aktivieren(ziel.checked_sub(1));
             }
             befehl::START => self.aktiv = None,
+            befehl::TAB_SCHLIESSEN => {
+                if let Some(i) = self.aktiv {
+                    self.schliessen(i);
+                }
+            }
+            befehl::WIEDER_OEFFNEN => self.wieder_oeffnen(),
             ZEIGEN => self.zeigen(),
             BEENDEN => self.beenden_jetzt(),
             x if (befehl::TAB + 1..=befehl::TAB + 9).contains(&x) && n > 0 => {
@@ -560,6 +573,23 @@ impl Umgebung {
                 self.aktivieren(Some(if k == 9 { n - 1 } else { (k - 1).min(n - 1) }));
             }
             _ => {}
+        }
+    }
+
+    /// Zuletzt geschlossenen Tab an seiner alten Stelle wieder öffnen
+    fn wieder_oeffnen(&mut self) {
+        while let Some((app, stelle)) = self.geschlossen.pop() {
+            // Inzwischen entfernt oder schon wieder offen: den nächsten nehmen
+            if !self.katalog.apps.iter().any(|a| a.id == app.id) || self.tabs.iter().any(|t| t.app.id == app.id) {
+                continue;
+            }
+            self.oeffnen(app, true);
+            let neu = self.tabs.len() - 1;
+            let ziel = stelle.min(neu);
+            let tab = self.tabs.remove(neu);
+            self.tabs.insert(ziel, tab);
+            self.aktiv = Some(ziel);
+            return;
         }
     }
 
@@ -571,7 +601,10 @@ impl Umgebung {
                     v.push(if i.modifiers.shift { befehl::VORHERIGER_TAB } else { befehl::NAECHSTER_TAB });
                 }
                 if i.key_pressed(Key::T) {
-                    v.push(befehl::START);
+                    v.push(if i.modifiers.shift { befehl::WIEDER_OEFFNEN } else { befehl::START });
+                }
+                if i.key_pressed(Key::W) {
+                    v.push(befehl::TAB_SCHLIESSEN);
                 }
                 let zahlen = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8, Key::Num9];
                 for (n, k) in zahlen.iter().enumerate() {

@@ -1,5 +1,5 @@
 {
   "name": "rust-app-umgebung",
   "description": "Rust-Apps für die App-Umgebung des Nutzers bauen: jede egui-App läuft allein und als Tab in der Umgebung, im Design Minimal Dark. Mit SDK-Datei, Vorlage, build.rs und Windows-Workflow, der Releases für die Updates der Umgebung anlegt.",
-  "version": "0.3.0"
+  "version": "0.3.1"
 }

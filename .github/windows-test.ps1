@@ -158,6 +158,21 @@ try {
         Pruefe ($f.Right -le $h.Left) "Startseite verdeckt keine App"
         [void][W]::PostMessage($hwnd, $nachricht, [UIntPtr]11, [IntPtr]::Zero)
         Start-Sleep -Seconds 1
+
+        # Strg+W schließt den aktiven Tab, Strg+Umschalt+T holt ihn zurück
+        $alt = @(Get-Process vorlage-app -ErrorAction SilentlyContinue)
+        [void][W]::PostMessage($hwnd, $nachricht, [UIntPtr]6, [IntPtr]::Zero)
+        $zu = $false
+        foreach ($p in $alt) { if ($p.WaitForExit(10000)) { $zu = $true } }
+        Pruefe ($zu -and @(Get-Process vorlage-app -ErrorAction SilentlyContinue).Count -eq 0) "Strg+W schließt den Tab"
+        [void][W]::PostMessage($hwnd, $nachricht, [UIntPtr]7, [IntPtr]::Zero)
+        $wieder = $null
+        for ($i = 0; $i -lt 20 -and -not $wieder; $i++) {
+            Start-Sleep -Milliseconds 500
+            $wieder = Get-Process vorlage-app -ErrorAction SilentlyContinue | Select-Object -First 1
+        }
+        Pruefe ($null -ne $wieder) "Strg+Umschalt+T öffnet den Tab wieder"
+        Start-Sleep -Seconds 3
     }
 
     # 3. Nur eine Umgebung, Infobereich: Schließen versteckt, ein zweiter Start holt sie zurück
