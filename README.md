@@ -77,6 +77,7 @@ asset = "meine-app.exe"    # Name der exe im Release, wenn er abweicht
 | App hinzufügen | exe in den App-Ordner legen, auf die Startseite ziehen oder "Von GitHub hinzufügen" |
 | App schließen | × am Tab oder mittlere Maustaste |
 | App neu starten | "Neu starten" rechts in der Leiste |
+| Tab als eigenes Fenster | "Lösen" rechts in der Leiste, etwa für einen zweiten Bildschirm. Auf der Seite des Tabs holt "Zurück in den Tab" es wieder herein |
 | Tabs umsortieren | Tab mit der Maus nach links oder rechts ziehen, die Reihenfolge bleibt beim nächsten Start |
 | App im Explorer zeigen oder entfernen | Rechtsklick auf die Kachel. Entfernen legt die exe oder ihren Ordner nach Rückfrage in den Papierkorb, die Daten der App bleiben |
 | Abgestürzte App | Der Tab zeigt Code und letzte Ausgabe, "Neu starten" startet sie wieder |

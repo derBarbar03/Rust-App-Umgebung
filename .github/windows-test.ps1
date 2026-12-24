@@ -14,6 +14,17 @@ using System.Runtime.InteropServices;
 public static class W {
     public delegate bool EnumProc(IntPtr h, IntPtr l);
     [DllImport("user32.dll")] public static extern bool EnumChildWindows(IntPtr p, EnumProc cb, IntPtr l);
+    [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc cb, IntPtr l);
+    // Sichtbares Hauptfenster eines Prozesses mit Titelleiste, ohne die Hilfsfenster von winit
+    public static IntPtr FensterMitTitel(uint pid) {
+        IntPtr treffer = IntPtr.Zero;
+        EnumWindows((h, l) => {
+            uint p; GetWindowThreadProcessId(h, out p);
+            if (p == pid && IsWindowVisible(h) && (GetWindowLong(h, -16) & 0x00C00000) == 0x00C00000) { treffer = h; return false; }
+            return true;
+        }, IntPtr.Zero);
+        return treffer;
+    }
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
     [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr h, uint f);
     [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr h, int i);
@@ -179,6 +190,19 @@ try {
         }
         Pruefe ($null -ne $wieder) "Strg+Umschalt+T öffnet den Tab wieder"
         Start-Sleep -Seconds 3
+
+        # Lösen: eigenes Fenster mit Titelleiste, kein Kind der Umgebung mehr. Einbetten: wieder im Tab.
+        if ($wieder) {
+            Pruefe ([W]::KindVon($hwnd, [uint32]$wieder.Id) -ne [IntPtr]::Zero) "Wieder geöffneter Tab ist eingebettet"
+            [void][W]::PostMessage($hwnd, $nachricht, [UIntPtr]1001, [IntPtr]::Zero)
+            Start-Sleep -Seconds 2
+            $eigen = [W]::FensterMitTitel([uint32]$wieder.Id)
+            Pruefe (([W]::KindVon($hwnd, [uint32]$wieder.Id) -eq [IntPtr]::Zero) -and ($eigen -ne [IntPtr]::Zero)) "Lösen macht ein eigenes Fenster mit Titelleiste"
+            Bild "2b-geloest"
+            [void][W]::PostMessage($hwnd, $nachricht, [UIntPtr]1002, [IntPtr]::Zero)
+            Start-Sleep -Seconds 2
+            Pruefe ([W]::KindVon($hwnd, [uint32]$wieder.Id) -ne [IntPtr]::Zero) "Zurück in den Tab bettet wieder ein"
+        }
     }
 
     # 3. Nur eine Umgebung, Infobereich: Schließen versteckt, ein zweiter Start holt sie zurück

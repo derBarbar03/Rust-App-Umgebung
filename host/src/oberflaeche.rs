@@ -22,6 +22,10 @@ pub const ZEIGEN: usize = 4;
 pub const BEENDEN: usize = 5;
 /// Befehl vom systemweiten Tastenkürzel: Umgebung nach vorn holen oder, wenn sie vorn ist, wegstellen
 pub const UMSCHALTEN: usize = 1000;
+/// Befehl: aktiven Tab als eigenes Fenster lösen, für den Windows-Test
+pub const LOESEN: usize = 1001;
+/// Befehl: gelöstes Fenster des aktiven Tabs wieder einbetten, für den Windows-Test
+pub const EINBETTEN: usize = 1002;
 /// Pause vor dem Neustart einer abgestürzten App
 const ABSTURZ_PAUSE: Duration = Duration::from_secs(3);
 /// Höchstens so viele automatische Neustarts in `ABSTURZ_FENSTER`
@@ -117,6 +121,10 @@ enum Aktion {
     NeuStarten(usize),
     /// Tab an eine andere Stelle ziehen
     Verschieben(usize, usize),
+    /// Fenster der App aus dem Tab lösen, als eigenes Fenster
+    Loesen(usize),
+    /// Gelöstes Fenster zurück in den Tab
+    Einbetten(usize),
 }
 
 pub struct Umgebung {
@@ -662,6 +670,16 @@ impl Umgebung {
             }
             befehl::WIEDER_OEFFNEN => self.wieder_oeffnen(),
             ZEIGEN => self.zeigen(),
+            LOESEN => {
+                if let Some(i) = self.aktiv {
+                    self.loesen(i);
+                }
+            }
+            EINBETTEN => {
+                if let Some(i) = self.aktiv {
+                    self.zurueck_einbetten(i);
+                }
+            }
             UMSCHALTEN => {
                 let vorn = !self.versteckt && self.host.is_some_and(fenster::im_vordergrund);
                 if !vorn {
@@ -678,6 +696,31 @@ impl Umgebung {
                 self.aktivieren(Some(if k == 9 { n - 1 } else { (k - 1).min(n - 1) }));
             }
             _ => {}
+        }
+    }
+
+    /// Fenster der App aus dem Tab lösen: eigenes Fenster mit Rahmen, etwa für einen zweiten Bildschirm
+    fn loesen(&mut self, i: usize) {
+        let tab = &mut self.tabs[i];
+        let (Zustand::Eingebettet, Some(f)) = (tab.zustand, tab.fenster) else { return };
+        if fenster::loesen(f) {
+            protokoll!("{} aus dem Tab gelöst", tab.app.name);
+            tab.zustand = Zustand::EigenesFenster;
+            tab.hinweis = "Aus dem Tab gelöst".into();
+            tab.platziert = None;
+        }
+    }
+
+    /// Gelöstes Fenster wieder als Tab einbetten
+    fn zurueck_einbetten(&mut self, i: usize) {
+        let (Some(host), tab) = (self.host, &mut self.tabs[i]) else { return };
+        let (Zustand::EigenesFenster, Some(f)) = (tab.zustand, tab.fenster) else { return };
+        if fenster::einbetten(host, f) {
+            protokoll!("{} wieder im Tab", tab.app.name);
+            tab.zustand = Zustand::Eingebettet;
+            tab.hinweis.clear();
+            tab.platziert = None;
+            tab.fokus = true;
         }
     }
 
@@ -861,6 +904,8 @@ impl Umgebung {
     fn ausfuehren(&mut self, a: Aktion) {
         match a {
             Aktion::Aktivieren(z) => self.aktivieren(z),
+            Aktion::Loesen(i) => self.loesen(i),
+            Aktion::Einbetten(i) => self.zurueck_einbetten(i),
             Aktion::Verschieben(von, nach) => {
                 self.tabs.swap(von, nach);
                 self.aktiv = match self.aktiv {
@@ -883,10 +928,12 @@ impl Umgebung {
         let rect = ui.max_rect();
         ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
         let update_bereit = self.aktiv.is_some_and(|i| self.tabs[i].update_bereit);
-        let rechts = match (self.aktiv.is_some(), update_bereit) {
-            (true, true) => 180.0,
-            (true, false) => 110.0,
-            _ => 0.0,
+        let loesbar = self.aktiv.is_some_and(|i| self.tabs[i].zustand == Zustand::Eingebettet);
+        let rechts = if loesbar { 80.0 } else { 0.0 }
+            + match (self.aktiv.is_some(), update_bereit) {
+                (true, true) => 180.0,
+                (true, false) => 110.0,
+                _ => 0.0,
         };
         let n = self.tabs.len().max(1) as f32;
         let breite = ((rect.width() - START_BREITE - rechts) / n).clamp(110.0, 230.0);
@@ -935,7 +982,15 @@ impl Umgebung {
         }
         // Aktionen rechts. Keine Menüs oder Tooltips: Sie lägen unter dem Fenster der App.
         if let Some(i) = self.aktiv {
-            let r = Rect::from_min_max(pos2(rect.right() - rechts, rect.top()), rect.right_bottom());
+            let mut links = rect.right() - rechts;
+            if loesbar {
+                let r = Rect::from_min_max(pos2(links, rect.top()), pos2(links + 80.0, rect.bottom()));
+                if leisten_knopf(ui, r.shrink2(vec2(10.0, 5.0)), "Lösen", self.akzent, None).clicked() {
+                    aktion = Some(Aktion::Loesen(i));
+                }
+                links += 80.0;
+            }
+            let r = Rect::from_min_max(pos2(links, rect.top()), rect.right_bottom());
             let (text, farbe) = if update_bereit { ("Update · Neu starten", Some(theme::BLUE)) } else { ("Neu starten", None) };
             if leisten_knopf(ui, r.shrink2(vec2(10.0, 5.0)), text, self.akzent, farbe).clicked() {
                 aktion = Some(Aktion::NeuStarten(i));
@@ -1434,6 +1489,15 @@ impl Umgebung {
                 }
             }
             Zustand::EigenesFenster => {
+                // Gelöst: zurück in den Tab oder das Fenster nach vorn holen
+                if let (true, Some(f)) = (tab.app.einbetten && fenster::EINBETTEN, tab.fenster) {
+                    if theme::action_button(ui, "Zurück in den Tab", self.akzent).clicked() {
+                        aktion = Some(Aktion::Einbetten(i));
+                    }
+                    if ui.add_sized([130.0, 32.0], egui::Button::new("Fenster zeigen")).clicked() {
+                        fenster::nach_vorn(f);
+                    }
+                }
                 if theme::action_button(ui, "Beenden", theme::RED).clicked() {
                     aktion = Some(Aktion::Schliessen(i));
                 }

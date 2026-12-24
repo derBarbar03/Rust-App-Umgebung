@@ -159,6 +159,36 @@ mod win {
         unsafe { SetWindowPos(h(kind), null_mut(), r[0], r[1], r[2], r[3], SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS | SWP_SHOWWINDOW) };
     }
 
+    /// Löst das Fenster aus der Umgebung als eigenes Fenster mit Rahmen, etwas versetzt über der alten Stelle.
+    pub fn loesen(kind: Hwnd) -> bool {
+        unsafe {
+            if IsWindow(h(kind)) == 0 {
+                return false;
+            }
+            let mut r: RECT = std::mem::zeroed();
+            GetWindowRect(h(kind), &mut r);
+            SetParent(h(kind), null_mut());
+            let style = GetWindowLongPtrW(h(kind), GWL_STYLE) as u32;
+            SetWindowLongPtrW(h(kind), GWL_STYLE, ((style & !(WS_CHILD | WS_POPUP)) | WS_OVERLAPPEDWINDOW) as isize);
+            let ex = GetWindowLongPtrW(h(kind), GWL_EXSTYLE) as u32;
+            SetWindowLongPtrW(h(kind), GWL_EXSTYLE, ((ex & !(WS_EX_TOOLWINDOW | WS_EX_NOPARENTNOTIFY)) | WS_EX_APPWINDOW) as isize);
+            let (b, hh) = ((r.right - r.left).max(400), (r.bottom - r.top).max(300));
+            SetWindowPos(h(kind), HWND_TOP, r.left + 40, r.top + 40, b, hh, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+            SetForegroundWindow(h(kind));
+            GetWindowLongPtrW(h(kind), GWL_STYLE) as u32 & WS_CHILD == 0
+        }
+    }
+
+    /// Holt ein eigenes Fenster einer App nach vorn
+    pub fn nach_vorn(kind: Hwnd) {
+        unsafe {
+            if IsIconic(h(kind)) != 0 {
+                ShowWindow(h(kind), SW_RESTORE);
+            }
+            SetForegroundWindow(h(kind));
+        }
+    }
+
     /// Löst das Fenster aus der Umgebung, schiebt es aus dem Bild und bittet die App, sich zu schließen.
     /// Gelöst, damit die App beim Beenden nicht auf die Umgebung wartet.
     pub fn loesen_und_schliessen(kind: Hwnd) {
@@ -526,6 +556,10 @@ mod andere {
     }
     pub fn platzieren(_kind: Hwnd, _r: [i32; 4]) {}
     pub fn loesen_und_schliessen(_kind: Hwnd) {}
+    pub fn loesen(_kind: Hwnd) -> bool {
+        false
+    }
+    pub fn nach_vorn(_kind: Hwnd) {}
     pub fn existiert(_kind: Hwnd) -> bool {
         false
     }
