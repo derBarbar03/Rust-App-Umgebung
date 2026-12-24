@@ -16,6 +16,10 @@ pub struct ExeInfo {
 /// Fenster-Handle als Zahl, damit der Rest des Programms keine Windows-Typen braucht
 pub type Hwnd = isize;
 
+/// Kennung des systemweiten Tastenkürzels Strg+Alt+Leertaste, als wParam von WM_HOTKEY
+#[cfg_attr(not(windows), allow(dead_code))]
+pub const KUERZEL_ID: usize = 0x5241;
+
 /// Ergebnis der Prüfung auf eine schon laufende Umgebung
 #[derive(PartialEq, Debug)]
 pub enum Instanz {
@@ -433,6 +437,20 @@ mod win {
     }
 
     /// Holt die laufende Umgebung nach vorn: Sie darf in den Vordergrund und bekommt den Befehl dazu.
+    /// Strg+Alt+Leertaste systemweit an das Fenster binden (`an`) oder lösen. `false`, wenn ein anderes Programm es belegt.
+    pub fn kuerzel_setzen(host: Hwnd, an: bool) -> bool {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, VK_SPACE};
+        unsafe {
+            UnregisterHotKey(h(host), super::KUERZEL_ID as i32);
+            !an || RegisterHotKey(h(host), super::KUERZEL_ID as i32, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_SPACE as u32) != 0
+        }
+    }
+
+    /// Ist das Fenster gerade vorn? Auch wahr, wenn eine eingebettete App den Fokus hat.
+    pub fn im_vordergrund(host: Hwnd) -> bool {
+        unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() == h(host) }
+    }
+
     pub fn andere_zeigen(host: Hwnd, befehl: usize) -> bool {
         unsafe {
             if IsWindow(h(host)) == 0 {
@@ -557,6 +575,12 @@ mod andere {
 
     pub fn instanz_pruefen(_name: &str, _warten: bool) -> Instanz {
         Instanz::Erste
+    }
+    pub fn kuerzel_setzen(_host: Hwnd, _an: bool) -> bool {
+        false
+    }
+    pub fn im_vordergrund(_host: Hwnd) -> bool {
+        false
     }
     pub fn andere_zeigen(_host: Hwnd, _befehl: usize) -> bool {
         false

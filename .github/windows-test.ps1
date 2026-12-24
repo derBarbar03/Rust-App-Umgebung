@@ -21,6 +21,12 @@ public static class W {
     [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, UIntPtr w, IntPtr l);
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
+    // Strg+Alt+Leertaste drücken und loslassen
+    public static void Kuerzel() {
+        keybd_event(0x11, 0, 0, UIntPtr.Zero); keybd_event(0x12, 0, 0, UIntPtr.Zero); keybd_event(0x20, 0, 0, UIntPtr.Zero);
+        keybd_event(0x20, 0, 2, UIntPtr.Zero); keybd_event(0x12, 0, 2, UIntPtr.Zero); keybd_event(0x11, 0, 2, UIntPtr.Zero);
+    }
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int InternalGetWindowText(IntPtr h, System.Text.StringBuilder s, int n);
     public static string Titel(IntPtr h) { var s = new System.Text.StringBuilder(512); InternalGetWindowText(h, s, 512); return s.ToString(); }
     [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
@@ -91,7 +97,7 @@ try {
     }
 
     # 2. Umgebung mit beiden Apps als offene Tabs
-    [IO.File]::WriteAllText("$t\konfig\einstellungen.json", '{"offene_tabs":["vorlage/vorlage-app.exe","fremd/fremde_app.exe"],"aktiver_tab":"vorlage/vorlage-app.exe","updates_beim_start":false,"infobereich":true}')
+    [IO.File]::WriteAllText("$t\konfig\einstellungen.json", '{"offene_tabs":["vorlage/vorlage-app.exe","fremd/fremde_app.exe"],"aktiver_tab":"vorlage/vorlage-app.exe","updates_beim_start":false,"infobereich":true,"kuerzel":true}')
     $env:APP_UMGEBUNG_ORDNER = "$t\apps"
     $env:APP_UMGEBUNG_KONFIG = "$t\konfig"
     $host_p = Start-Process "$t\app-umgebung.exe" -PassThru -RedirectStandardError "$t\umgebung-err.txt" -RedirectStandardOutput "$t\umgebung-out.txt"
@@ -192,6 +198,14 @@ try {
     Pruefe ([W]::IsWindowVisible($hwnd)) "Zweiter Start holt die Umgebung zurück"
     Bild "5-zurueck"
 
+    # Strg+Alt+Leertaste schaltet um: vorn wird versteckt, versteckt wird gezeigt
+    [W]::Kuerzel(); Start-Sleep -Seconds 2
+    $v1 = [W]::IsWindowVisible($hwnd)
+    [W]::Kuerzel(); Start-Sleep -Seconds 2
+    $v2 = [W]::IsWindowVisible($hwnd)
+    Pruefe ($v1 -ne $v2) "Strg+Alt+Leertaste schaltet die Umgebung um · $v1 -> $v2"
+    if (-not $v2) { [W]::Kuerzel(); Start-Sleep -Seconds 2 }
+
     # 4. Beenden: Umgebung beendet die Apps sanft und merkt sich die offenen Tabs
     $apps = @(Get-Process vorlage-app, fremde_app -ErrorAction SilentlyContinue)
     # Handle jetzt öffnen, sonst gibt es nach dem Ende keinen Exit-Code
@@ -216,6 +230,7 @@ finally {
     foreach ($n in @("app-umgebung", "vorlage-app", "fremde_app")) { Get-Process $n -ErrorAction SilentlyContinue | Stop-Process -Force }
     $proto = Get-Content "$t\konfig\protokoll.txt" -Raw -ErrorAction SilentlyContinue
     if ($proto) { Pruefe (-not ($proto -match "Infobereich nicht verfügbar")) "Symbol im Infobereich angelegt" }
+    if ($proto) { Pruefe ($proto -match "Tastenkürzel Strg\+Alt\+Leertaste an") "Tastenkürzel registriert" }
     Melde "Protokoll der Umgebung" $proto
     $err = Get-Content "$t\umgebung-err.txt" -Raw -ErrorAction SilentlyContinue
     if ($err) { Melde "Umgebung stderr" $err }

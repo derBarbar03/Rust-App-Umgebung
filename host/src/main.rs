@@ -78,6 +78,14 @@ fn main() -> eframe::Result {
             let nachricht = fenster::befehl_nachricht();
             builder.with_msg_hook(move |msg| {
                 let msg = unsafe { &*(msg as *const windows_sys::Win32::UI::WindowsAndMessaging::MSG) };
+                // Systemweites Tastenkürzel Strg+Alt+Leertaste
+                if msg.message == windows_sys::Win32::UI::WindowsAndMessaging::WM_HOTKEY && msg.wParam == fenster::KUERZEL_ID {
+                    let _ = tx.send(oberflaeche::UMSCHALTEN);
+                    if let Some(ctx) = k.get() {
+                        ctx.request_repaint();
+                    }
+                    return true;
+                }
                 if nachricht != 0 && msg.message == nachricht {
                     let _ = tx.send(msg.wParam);
                     if let Some(ctx) = k.get() {

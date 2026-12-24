@@ -20,6 +20,8 @@ use std::time::{Duration, Instant};
 pub const ZEIGEN: usize = 4;
 /// Befehl: Umgebung wirklich beenden, auch wenn Schließen sie nur versteckt
 pub const BEENDEN: usize = 5;
+/// Befehl vom systemweiten Tastenkürzel: Umgebung nach vorn holen oder, wenn sie vorn ist, wegstellen
+pub const UMSCHALTEN: usize = 1000;
 /// Pause vor dem Neustart einer abgestürzten App
 const ABSTURZ_PAUSE: Duration = Duration::from_secs(3);
 /// Höchstens so viele automatische Neustarts in `ABSTURZ_FENSTER`
@@ -70,6 +72,8 @@ struct Tab {
     abstuerze: Vec<Instant>,
     /// Geplanter Neustart nach einem Absturz
     neustart_um: Option<Instant>,
+    /// Belegter Arbeitsspeicher, nur für die Startseite gelesen
+    speicher: Option<u64>,
 }
 
 impl Tab {
@@ -85,6 +89,7 @@ impl Tab {
             fokus,
             update_bereit: false,
             abstuerze: Vec::new(),
+            speicher: None,
             neustart_um: None,
         }
     }
@@ -147,6 +152,8 @@ pub struct Umgebung {
     github_status: Option<(bool, String)>,
     /// App, die nach Rückfrage in den Papierkorb soll
     entfernen_frage: Option<AppEintrag>,
+    /// Systemweites Tastenkürzel ist registriert
+    kuerzel_an: bool,
     // Hintergrund
     ctx: egui::Context,
     infobereich: Option<Infobereich>,
@@ -208,6 +215,7 @@ impl Umgebung {
             github_laeuft: false,
             github_status: None,
             entfernen_frage: None,
+            kuerzel_an: false,
             ctx: cc.egui_ctx.clone(),
             infobereich: None,
             ib_tx,
@@ -221,6 +229,7 @@ impl Umgebung {
         }
         u.infobereich_einrichten();
         u.autostart_abgleichen();
+        u.kuerzel_abgleichen();
         protokoll!("App-Ordner {} · {} Apps · Fenster {:?} · Job {}", u.ordner.display(), u.katalog.apps.len(), u.host, u.job.is_some());
         for h in &u.katalog.hinweise {
             protokoll!("Nicht geladen: {h}");
@@ -480,6 +489,23 @@ impl Umgebung {
         }
     }
 
+    /// Systemweites Tastenkürzel an die Einstellung anpassen
+    fn kuerzel_abgleichen(&mut self) {
+        let Some(h) = self.host else { return };
+        if self.kuerzel_an == self.einst.kuerzel {
+            return;
+        }
+        if fenster::kuerzel_setzen(h, self.einst.kuerzel) {
+            self.kuerzel_an = self.einst.kuerzel;
+            protokoll!("Tastenkürzel Strg+Alt+Leertaste {}", if self.kuerzel_an { "an" } else { "aus" });
+        } else {
+            protokoll!("Tastenkürzel Strg+Alt+Leertaste ist von einem anderen Programm belegt");
+            self.meldung = Some((Instant::now(), "Strg+Alt+Leertaste ist schon von einem anderen Programm belegt".into()));
+            self.einst.kuerzel = false;
+            self.entwurf.kuerzel = false;
+        }
+    }
+
     /// Eintrag für den Start mit Windows an die Einstellung und den Ort der exe anpassen
     fn autostart_abgleichen(&mut self) {
         let befehl = format!("\"{}\" {}", crate::eigene_exe().display(), crate::AUTOSTART_ARG);
@@ -611,6 +637,16 @@ impl Umgebung {
             }
             befehl::WIEDER_OEFFNEN => self.wieder_oeffnen(),
             ZEIGEN => self.zeigen(),
+            UMSCHALTEN => {
+                let vorn = !self.versteckt && self.host.is_some_and(fenster::im_vordergrund);
+                if !vorn {
+                    self.zeigen();
+                } else if self.infobereich.is_some() {
+                    self.verstecken();
+                } else {
+                    self.ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                }
+            }
             BEENDEN => self.beenden_jetzt(),
             x if (befehl::TAB + 1..=befehl::TAB + 9).contains(&x) && n > 0 => {
                 let k = x - befehl::TAB;
@@ -672,6 +708,7 @@ impl Umgebung {
             self.titel_zeit = Instant::now();
         }
         let host = self.host.filter(|_| fenster::EINBETTEN);
+        let startseite = self.aktiv.is_none() && !self.versteckt;
         let neu_starten = self.einst.abstuerze_neu_starten;
         for tab in &mut self.tabs {
             let Some(p) = &mut tab.prozess else { continue };
@@ -723,6 +760,9 @@ impl Umgebung {
             if titel_lesen {
                 if let Some(f) = tab.fenster {
                     tab.titel = fenster::titel(f);
+                }
+                if startseite {
+                    tab.speicher = p.speicher();
                 }
             }
         }
@@ -1072,7 +1112,10 @@ impl Umgebung {
                         let status = match tab.map(|t| t.zustand) {
                             Some(Zustand::Wartet) => ("Wartet auf Updates".to_string(), theme::BLUE),
                             Some(Zustand::Startet) => ("Startet".to_string(), theme::BLUE),
-                            Some(Zustand::Eingebettet | Zustand::EigenesFenster) => ("Läuft".to_string(), theme::RUNNING),
+                            Some(Zustand::Eingebettet | Zustand::EigenesFenster) => match tab.and_then(|t| t.speicher) {
+                                Some(b) => (format!("Läuft · {}", speicher_text(b)), theme::RUNNING),
+                                None => ("Läuft".to_string(), theme::RUNNING),
+                            },
                             Some(Zustand::Beendet(Some(c))) if c != 0 => (format!("Abgestürzt · Code {c}"), theme::RED),
                             Some(Zustand::Beendet(_)) => ("Beendet".to_string(), theme::TEXT_MUTED),
                             Some(Zustand::Fehler) => ("Start fehlgeschlagen".to_string(), theme::RED),
@@ -1161,6 +1204,9 @@ impl Umgebung {
             ui.end_row();
             ui.label("Schließen");
             ui.checkbox(&mut self.entwurf.infobereich, "Im Infobereich weiterlaufen, die Apps arbeiten weiter");
+            ui.end_row();
+            ui.label("Tastenkürzel");
+            ui.checkbox(&mut self.entwurf.kuerzel, "Strg+Alt+Leertaste holt die Umgebung von überall nach vorn");
             ui.end_row();
         });
         ui.label(
@@ -1254,6 +1300,7 @@ impl Umgebung {
         self.entwurf = self.einst.clone();
         self.infobereich_einrichten();
         self.autostart_abgleichen();
+        self.kuerzel_abgleichen();
         if ordner_neu {
             self.ordner = einstellungen::app_ordner(&self.einst);
             einstellungen::ordner_anlegen(&self.ordner);
@@ -1647,4 +1694,10 @@ fn gekuerzt(ui: &egui::Ui, text: &str, groesse: f32, breite: f32, farbe: Color32
     let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), FontId::proportional(groesse), farbe);
     job.wrap = egui::text::TextWrapping { max_width: breite, max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
     ui.fonts_mut(|f| f.layout_job(job))
+}
+
+/// Arbeitsspeicher kurz: "85 MB", "1,2 GB"
+fn speicher_text(b: u64) -> String {
+    let mb = b as f64 / 1_048_576.0;
+    if mb >= 1024.0 { format!("{:.1} GB", mb / 1024.0).replace('.', ",") } else { format!("{mb:.0} MB") }
 }

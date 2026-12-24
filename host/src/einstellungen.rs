@@ -24,6 +24,8 @@ pub struct Einstellungen {
     pub infobereich: bool,
     /// Abgestürzte Apps nach kurzer Pause neu starten, höchstens dreimal in zehn Minuten
     pub abstuerze_neu_starten: bool,
+    /// Strg+Alt+Leertaste holt die Umgebung von überall nach vorn oder versteckt sie
+    pub kuerzel: bool,
 }
 
 impl Default for Einstellungen {
@@ -39,6 +41,7 @@ impl Default for Einstellungen {
             mit_windows_starten: false,
             infobereich: false,
             abstuerze_neu_starten: true,
+            kuerzel: false,
         }
     }
 }

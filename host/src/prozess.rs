@@ -69,6 +69,26 @@ impl Prozess {
         Ok(Prozess { pid: kind.id(), kind, log, gestartet: Instant::now(), ende: None })
     }
 
+    /// Belegter Arbeitsspeicher in Byte: unter Windows der private Speicher wie im Task-Manager,
+    /// sonst der residente Speicher
+    pub fn speicher(&self) -> Option<u64> {
+        #[cfg(windows)]
+        {
+            use std::os::windows::io::AsRawHandle;
+            use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX};
+            let mut m: PROCESS_MEMORY_COUNTERS_EX = unsafe { std::mem::zeroed() };
+            m.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32;
+            let ok = unsafe { K32GetProcessMemoryInfo(self.kind.as_raw_handle(), &mut m as *mut _ as *mut PROCESS_MEMORY_COUNTERS, m.cb) };
+            (ok != 0).then_some(m.PrivateUsage as u64)
+        }
+        #[cfg(not(windows))]
+        {
+            let statm = std::fs::read_to_string(format!("/proc/{}/statm", self.pid)).ok()?;
+            let seiten: u64 = statm.split_whitespace().nth(1)?.parse().ok()?;
+            Some(seiten * 4096)
+        }
+    }
+
     /// `Some(code)`, sobald der Prozess beendet ist. Der Code fehlt, wenn er von außen beendet wurde.
     pub fn beendet(&mut self) -> Option<Option<i32>> {
         if self.ende.is_none() {
