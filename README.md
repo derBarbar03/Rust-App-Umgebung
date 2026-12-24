@@ -40,6 +40,8 @@ Woher eine App ihre Updates bekommt, in dieser Reihenfolge:
 
 **GitHub-Token** für private Repos: auf GitHub unter Settings, Developer settings, **Fine-grained personal access tokens** einen Token anlegen. Repository access: nur die Repos der Umgebung und der Apps. Permissions: **Contents: Read-only**. Den Token in der Umgebung unter Einstellungen, Updates eintragen und speichern. Er liegt mit Windows-DPAPI verschlüsselt in `einstellungen.json`, nur dein Windows-Nutzer kann ihn lesen. Ohne Token gehen Updates nur aus öffentlichen Repos.
 
+Nach einem Update steht auf der Startseite unter **Neu**, was sich geändert hat: die erste Zeile des Release-Textes, also der Commit-Nachricht, der ganze Text beim Darüberfahren. "Gelesen" räumt die Liste ab.
+
 Die Prüfung beim Start lässt sich in den Einstellungen abschalten. Was passiert ist, steht in `protokoll.txt`.
 
 ## Apps in den App-Ordner legen
@@ -73,6 +75,7 @@ asset = "meine-app.exe"    # Name der exe im Release, wenn er abweicht
 | Startseite | Tab "Start" oder Strg+T |
 | App schließen | × am Tab oder mittlere Maustaste |
 | App neu starten | "Neu starten" rechts in der Leiste |
+| Tabs umsortieren | Tab mit der Maus nach links oder rechts ziehen, die Reihenfolge bleibt beim nächsten Start |
 | Abgestürzte App | Der Tab zeigt Code und letzte Ausgabe, "Neu starten" startet sie wieder |
 
 Die Tastenkürzel gehen auch, wenn eine App den Fokus hat, sofern sie das SDK nutzt.

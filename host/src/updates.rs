@@ -58,11 +58,15 @@ pub struct Release {
     pub groesse: u64,
     /// SHA-256 der exe in Kleinbuchstaben, wenn GitHub sie liefert
     pub digest: Option<String>,
+    /// Text des Release, bei den Workflows die Commit-Nachricht
+    pub notiz: String,
 }
 
 #[derive(Deserialize)]
 struct ApiRelease {
     tag_name: String,
+    #[serde(default)]
+    body: Option<String>,
     #[serde(default)]
     assets: Vec<ApiAsset>,
 }
@@ -95,7 +99,14 @@ pub fn release_lesen(json: &str, wunsch: Option<&str>, exe_name: Option<&str>) -
         }
     };
     let digest = asset.digest.as_deref().and_then(|d| d.strip_prefix("sha256:")).map(|d| d.to_lowercase());
-    Ok(Release { tag: r.tag_name, asset_url: asset.url.clone(), asset_name: asset.name.clone(), groesse: asset.size, digest })
+    Ok(Release {
+        tag: r.tag_name,
+        asset_url: asset.url.clone(),
+        asset_name: asset.name.clone(),
+        groesse: asset.size,
+        digest,
+        notiz: r.body.unwrap_or_default().trim().to_string(),
+    })
 }
 
 /// Zugriff auf GitHub. Mit Token auch für private Repos.
@@ -261,6 +272,25 @@ pub struct Stand {
     pub verknuepft: BTreeMap<String, Quelle>,
     /// Ziel-ID zu zuletzt installiertem Tag. Nur nötig, wenn GitHub keine Prüfsumme liefert.
     pub installiert: BTreeMap<String, String>,
+    /// Installierte Updates, die auf der Startseite unter "Neu" stehen, bis der Nutzer sie wegklickt
+    pub neu: Vec<Neuigkeit>,
+}
+
+/// Ein installiertes Update mit dem Text seines Release
+#[derive(Serialize, Deserialize, Default, Debug, PartialEq, Clone)]
+#[serde(default)]
+pub struct Neuigkeit {
+    pub id: String,
+    pub tag: String,
+    pub notiz: String,
+}
+
+impl Stand {
+    /// Merkt sich ein installiertes Update für "Neu". Pro Ziel zählt nur das letzte.
+    pub fn neuigkeit(&mut self, id: &str, tag: &str, notiz: &str) {
+        self.neu.retain(|n| n.id != id);
+        self.neu.push(Neuigkeit { id: id.into(), tag: tag.into(), notiz: notiz.into() });
+    }
 }
 
 impl Stand {
@@ -301,6 +331,8 @@ pub enum Zustand {
 
 pub enum Meldung {
     Ziel(String, Zustand),
+    /// Text des gerade installierten Release: Ziel, Tag, Text
+    Notiz(String, String, String),
     /// Alle Ziele geprüft
     Fertig,
     /// Ergebnis von "Von GitHub hinzufügen": App-ID, Quelle und Tag
@@ -346,7 +378,11 @@ pub fn pruefen(ziele: Vec<Ziel>, token: Option<String>, tx: Sender<Meldung>, wec
             melde(Zustand::Laedt(r.tag.clone()));
             let ergebnis = c.laden(&r, &z.exe).and_then(|tmp| austauschen(&z.exe, &tmp).map_err(|e| format!("Austausch fehlgeschlagen · {e}")));
             match ergebnis {
-                Ok(()) => melde(Zustand::Installiert(r.tag)),
+                Ok(()) => {
+                    // Zuerst der Text, damit er gespeichert ist, bevor die Umgebung neu startet
+                    let _ = tx.send(Meldung::Notiz(z.id.clone(), r.tag.clone(), r.notiz.clone()));
+                    melde(Zustand::Installiert(r.tag));
+                }
                 Err(e) => melde(Zustand::Fehler(e)),
             }
         }
@@ -411,7 +447,7 @@ mod tests {
         assert_eq!(build_text("v1.2"), "v1.2");
     }
 
-    const JSON: &str = r#"{"tag_name":"build-7","name":"Build 7","assets":[
+    const JSON: &str = r#"{"tag_name":"build-7","name":"Build 7","body":" Neue Funktion\n\nDetails ","assets":[
         {"name":"app-umgebung.exe","url":"https://api.github.com/a/1","size":10,"digest":"sha256:ABCDEF"},
         {"name":"vorlage-app.exe","url":"https://api.github.com/a/2","size":20,"digest":null},
         {"name":"notizen.txt","url":"https://api.github.com/a/3","size":1}]}"#;
@@ -420,6 +456,7 @@ mod tests {
     fn asset_waehlen() {
         let r = release_lesen(JSON, None, Some("APP-UMGEBUNG.exe")).unwrap();
         assert_eq!(r.tag, "build-7");
+        assert_eq!(r.notiz, "Neue Funktion\n\nDetails");
         assert_eq!(r.asset_url, "https://api.github.com/a/1");
         assert_eq!(r.digest.as_deref(), Some("abcdef"));
         // Ohne passenden Namen: die einzige exe außer der Umgebung
@@ -515,6 +552,10 @@ mod tests {
         let mut s = Stand::default();
         s.verknuepft.insert("deal-app.exe".into(), Quelle { repo: "a/b".into(), asset: None });
         s.installiert.insert(UMGEBUNG.into(), "build-3".into());
+        s.neuigkeit("a", "build-1", "eins");
+        s.neuigkeit("a", "build-2", "zwei");
+        assert_eq!(s.neu.len(), 1, "pro Ziel nur das letzte");
+        assert_eq!(s.neu[0].tag, "build-2");
         s.speichern(&d);
         assert_eq!(Stand::laden(&d), s);
         let _ = std::fs::remove_dir_all(&d);

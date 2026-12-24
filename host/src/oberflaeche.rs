@@ -107,6 +107,8 @@ enum Aktion {
     Oeffnen(Box<AppEintrag>),
     Schliessen(usize),
     NeuStarten(usize),
+    /// Tab an eine andere Stelle ziehen
+    Verschieben(usize, usize),
 }
 
 pub struct Umgebung {
@@ -298,6 +300,10 @@ impl Umgebung {
                         }
                     }
                     self.upd.insert(id, z);
+                }
+                Meldung::Notiz(id, tag, notiz) => {
+                    self.stand.neuigkeit(&id, &tag, &notiz);
+                    self.stand.speichern(&self.konfig);
                 }
                 Meldung::Fertig => {
                     self.pruefung_laeuft = false;
@@ -705,6 +711,14 @@ impl Umgebung {
     fn ausfuehren(&mut self, a: Aktion) {
         match a {
             Aktion::Aktivieren(z) => self.aktivieren(z),
+            Aktion::Verschieben(von, nach) => {
+                self.tabs.swap(von, nach);
+                self.aktiv = match self.aktiv {
+                    Some(a) if a == von => Some(nach),
+                    Some(a) if a == nach => Some(von),
+                    a => a,
+                };
+            }
             Aktion::Oeffnen(app) => self.oeffnen(*app, true),
             Aktion::Schliessen(i) => self.schliessen(i),
             Aktion::NeuStarten(i) => self.neu_starten(i),
@@ -727,6 +741,8 @@ impl Umgebung {
         let n = self.tabs.len().max(1) as f32;
         let breite = ((rect.width() - START_BREITE - rechts) / n).clamp(110.0, 230.0);
         ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, theme::BORDER));
+        let mut gezogen: Option<(usize, Rect)> = None;
+        let mut rechtecke: Vec<Rect> = Vec::new();
         ui.horizontal(|ui| {
             let start = TabAnsicht { text: "Start", icon: None, monogramm: None, aktiv: self.aktiv.is_none(), schliessbar: false, laedt: false, gedimmt: false };
             if tab_zeichnen(ui, egui::Id::unique("tab-start"), START_BREITE, start, self.akzent).0.clicked() {
@@ -750,9 +766,21 @@ impl Umgebung {
                     aktion = Some(Aktion::Schliessen(i));
                 } else if resp.clicked() {
                     aktion = Some(Aktion::Aktivieren(Some(i)));
+                } else if resp.dragged() {
+                    gezogen = Some((i, resp.rect));
                 }
+                rechtecke.push(resp.rect);
             }
         });
+        // Gezogener Tab tauscht mit dem Nachbarn, sobald der Zeiger dessen Mitte überquert
+        if let (Some((i, _)), Some(zeiger)) = (gezogen, ui.ctx().pointer_interact_pos()) {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+            if i > 0 && zeiger.x < rechtecke[i - 1].center().x {
+                aktion = Some(Aktion::Verschieben(i, i - 1));
+            } else if i + 1 < rechtecke.len() && zeiger.x > rechtecke[i + 1].center().x {
+                aktion = Some(Aktion::Verschieben(i, i + 1));
+            }
+        }
         // Aktionen rechts. Keine Menüs oder Tooltips: Sie lägen unter dem Fenster der App.
         if let Some(i) = self.aktiv {
             let r = Rect::from_min_max(pos2(rect.right() - rechts, rect.top()), rect.right_bottom());
@@ -867,6 +895,40 @@ impl Umgebung {
                     .small()
                     .color(theme::TEXT_MUTED),
             );
+        }
+        if !self.stand.neu.is_empty() {
+            ui.add_space(14.0);
+            let mut weg = false;
+            egui::Frame::new().fill(theme::CARD).stroke(Stroke::new(1.0, theme::BORDER)).corner_radius(theme::RADIUS).inner_margin(12).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    theme::section_title(ui, "Neu", self.akzent);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        weg = ui.button("Gelesen").clicked();
+                    });
+                });
+                for n in &self.stand.neu {
+                    let name = if n.id == UMGEBUNG {
+                        "App-Umgebung".to_string()
+                    } else {
+                        self.katalog.apps.iter().find(|a| a.id == n.id).map(|a| a.name.clone()).unwrap_or(n.id.clone())
+                    };
+                    let erste = n.notiz.lines().next().unwrap_or("").trim();
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new(format!("{name} · {}", build_text(&n.tag))).color(theme::TEXT));
+                        if !erste.is_empty() {
+                            let r = ui.label(RichText::new(erste).color(theme::TEXT_MUTED));
+                            if n.notiz.lines().count() > 1 {
+                                r.on_hover_text(&n.notiz);
+                            }
+                        }
+                    });
+                }
+            });
+            if weg {
+                self.stand.neu.clear();
+                self.stand.speichern(&self.konfig);
+            }
         }
         ui.add_space(16.0);
         if self.katalog.apps.is_empty() {
@@ -1294,7 +1356,7 @@ struct TabAnsicht<'a> {
 /// Gibt die Antwort des Tabs zurück und ob das Kreuz oder die mittlere Maustaste ihn schließen soll.
 fn tab_zeichnen(ui: &mut egui::Ui, id: egui::Id, breite: f32, a: TabAnsicht, akzent: Color32) -> (egui::Response, bool) {
     let (rect, _) = ui.allocate_exact_size(vec2(breite, LEISTE), Sense::hover());
-    let resp = ui.interact(rect, id, Sense::click());
+    let resp = ui.interact(rect, id, Sense::click_and_drag());
     let ueber = ui.rect_contains_pointer(rect);
     let h = ui.ctx().animate_bool_with_time(id.with("h"), ueber && !a.aktiv, theme::EASE);
     let painter = ui.painter().clone();
