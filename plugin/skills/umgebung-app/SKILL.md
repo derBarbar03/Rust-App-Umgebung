@@ -29,6 +29,7 @@ Jede App, die du für diesen Nutzer baust, muss beides können: allein laufen un
 14. **Hintergrund macht die Umgebung.** Kein eigenes Symbol im Infobereich, kein eigener Autostart, keine eigene Neustart-Logik nach Abstürzen: Die Umgebung läuft im Infobereich weiter, startet mit Windows und startet abgestürzte Apps neu. Was weiterlaufen muss, gehört in einen Hintergrund-Thread, Regel 9, dann läuft es auch bei verstecktem Fenster.
 15. **Meldungen** über Windows-Benachrichtigungen mit `notify-rust`, ein Klick öffnet den passenden Link: Muster `references/melden.rs`. Weitere Wege wie Telegram oder Discord als Option in den Einstellungen, mit "Testnachricht senden". Dazu eine Ruhezeit (an/aus, von bis in vollen Stunden, auch über Mitternacht), in der nichts gemeldet wird.
 16. **Gleiche Bedienung in allen Apps.** Hat eine Seite eine Suche: Strg+F springt hinein, Esc leert sie, Hinweistext endet auf "· Strg+F". Listen bekommen einen Rechtsklick mit den häufigsten Aktionen. Exporte als CSV mit Semikolon, Dezimalkomma und BOM unter Downloads, danach den Ordner öffnen.
+17. **Zustand im Fenstertitel**: Hat die App etwas Neues, steht es hinter dem Namen, etwa `Deal-App · 3 ungelesen` per `ViewportCommand::Title`, nur bei Änderung gesendet. Die Umgebung zeigt den Titel im Tab, den Zusatz auf der Kachel der Startseite und alle Titel am Symbol im Infobereich. Ohne Neues nur der Name.
 
 ## Neue App anlegen
 
