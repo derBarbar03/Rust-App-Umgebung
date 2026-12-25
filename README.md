@@ -120,6 +120,7 @@ Jede Windows-exe mit Fenster lässt sich öffnen. Mit der SDK-Datei `sdk/umgebun
 | Fenster beim Start | blitzt kurz auf | startet außer Sicht |
 | Tastenkürzel der Umgebung in der App | nein | ja |
 | Akzentfarbe der Umgebung | nein | ja |
+| Cursor in Textfeldern, solange die Umgebung aktiv ist | bei egui-Apps nicht sichtbar | ja (ab SDK 2) |
 | Design Minimal Dark | selbst gebaut | eingebaut, `umgebung::theme` |
 
 Umstellen: `sdk/umgebung.rs` als `src/umgebung.rs` in die App kopieren, `mod umgebung;` eintragen und `eframe::run_native` durch `umgebung::run_native` ersetzen. Die Vorlage in `vorlage/` zeigt eine vollständige App.
