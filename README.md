@@ -42,6 +42,9 @@ Woher eine App ihre Updates bekommt, in dieser Reihenfolge:
 
 Nach einem Update steht auf der Startseite unter **Neu**, was sich geändert hat: die erste Zeile des Release-Textes, also der Commit-Nachricht, der ganze Text beim Darüberfahren. "Gelesen" räumt die Liste ab.
 
+Fällt ein Lauf auf dem Standard-Branch aus, etwa weil die Actions-Minuten aufgebraucht waren, legt GitHub → Actions → Windows build →
+„Run workflow“ auf dem Standard-Branch das Release nachträglich an, in allen drei Repos.
+
 Die Prüfung beim Start lässt sich in den Einstellungen abschalten. Was passiert ist, steht in `protokoll.txt`.
 
 ## Apps in den App-Ordner legen
